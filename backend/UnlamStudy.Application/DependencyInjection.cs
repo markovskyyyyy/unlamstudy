@@ -19,6 +19,8 @@ public static class DependencyInjection
         services.AddScoped<IProfileService, ProfileService>();
         services.AddScoped<IActivityService, ActivityService>();
         services.AddScoped<IDiscoveryService, DiscoveryService>();
+        services.AddScoped<IFriendshipService, FriendshipService>();
+        services.AddScoped<INotificationService, NotificationService>();
         services.AddScoped<IIdentitySeeder, IdentitySeeder>();
 
         return services;

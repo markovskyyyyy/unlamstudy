@@ -20,6 +20,12 @@ const ExamPracticePage = lazy(() =>
 const ExamViewPage = lazy(() =>
   import('./pages/ExamViewPage').then((module) => ({ default: module.ExamViewPage })),
 )
+const FriendProgressPage = lazy(() =>
+  import('./pages/FriendProgressPage').then((module) => ({ default: module.FriendProgressPage })),
+)
+const FriendsPage = lazy(() =>
+  import('./pages/FriendsPage').then((module) => ({ default: module.FriendsPage })),
+)
 const GuideEditPage = lazy(() =>
   import('./pages/GuideEditPage').then((module) => ({ default: module.GuideEditPage })),
 )
@@ -85,6 +91,8 @@ function App() {
 
                   <Route element={<ProtectedRoute />}>
                     <Route path="/perfil" element={<ProfilePage />} />
+                    <Route path="/amigos" element={<FriendsPage />} />
+                    <Route path="/amigos/:friendUserId" element={<FriendProgressPage />} />
                     <Route path="/resources/new" element={<SubmitResourcePage />} />
                     <Route path="/notes/:noteId/propose" element={<ProposeNoteEditPage />} />
                     <Route path="/exams/import" element={<ExamImportPage />} />

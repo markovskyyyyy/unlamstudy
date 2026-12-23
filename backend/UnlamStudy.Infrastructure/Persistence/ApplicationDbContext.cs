@@ -41,6 +41,10 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
 
     public DbSet<OtpRequestLog> OtpRequestLogs => Set<OtpRequestLog>();
 
+    public DbSet<Friendship> Friendships => Set<Friendship>();
+
+    public DbSet<Notification> Notifications => Set<Notification>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(ApplicationDbContext).Assembly);

@@ -81,6 +81,8 @@ public static class DependencyInjection
         services.AddScoped<IExamAttemptRepository, ExamAttemptRepository>();
         services.AddScoped<IGuideCompletionRepository, GuideCompletionRepository>();
         services.AddScoped<IAuthChallengeRepository, AuthChallengeRepository>();
+        services.AddScoped<IFriendshipRepository, FriendshipRepository>();
+        services.AddScoped<INotificationRepository, NotificationRepository>();
 
         services.AddSingleton<IPasswordHasher, BcryptPasswordHasher>();
         services.AddSingleton<IJwtTokenGenerator, JwtTokenGenerator>();

@@ -1,8 +1,10 @@
-import { Suspense, useEffect, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/authContext'
+import type { NotificationSummary } from '../types/api'
 import { BackendStatusIndicator } from './BackendStatusIndicator'
+import { NotificationBell } from './NotificationBell'
 import { ProjectDisclaimer } from './ProjectDisclaimer'
 import { ThemeToggle } from './ThemeToggle'
 import { Spinner } from './ui/Feedback'
@@ -38,7 +40,12 @@ export function Layout() {
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [pendingRequestsCount, setPendingRequestsCount] = useState(0)
   const menuRef = useRef<HTMLDivElement>(null)
+
+  const handleNotificationSummaryChange = useCallback((summary: NotificationSummary) => {
+    setPendingRequestsCount(summary.pendingFriendRequestsCount)
+  }, [])
 
   const closeMenus = () => {
     setMenuOpen(false)
@@ -95,6 +102,18 @@ export function Layout() {
                 {item.label}
               </NavLink>
             ))}
+            {isAuthenticated && (
+              <NavLink to="/amigos" className={navLinkClass}>
+                <span className="inline-flex items-center gap-1.5">
+                  Amigos
+                  {pendingRequestsCount > 0 && (
+                    <span className="flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold leading-none text-white">
+                      {pendingRequestsCount > 9 ? '9+' : pendingRequestsCount}
+                    </span>
+                  )}
+                </span>
+              </NavLink>
+            )}
             {isModerator && (
               <NavLink to="/moderation" className={navLinkClass}>
                 Moderación
@@ -105,6 +124,9 @@ export function Layout() {
           <div className="ml-auto flex items-center gap-2">
             <BackendStatusIndicator />
             <ThemeToggle />
+            {isAuthenticated && (
+              <NotificationBell onSummaryChange={handleNotificationSummaryChange} />
+            )}
 
             {isAuthenticated && (
               <Link
@@ -165,6 +187,7 @@ export function Layout() {
 
                     <div className="py-1">
                       <MenuLink to="/perfil">Mi perfil y progreso</MenuLink>
+                      <MenuLink to="/amigos">Amigos y compañeros</MenuLink>
                       <MenuLink to="/resources/new">Enviar recurso</MenuLink>
                       <MenuLink to="/exams/import">Importar examen</MenuLink>
                       <MenuLink to="/guides/import">Importar guía</MenuLink>
@@ -221,6 +244,18 @@ export function Layout() {
                   {item.label}
                 </NavLink>
               ))}
+              {isAuthenticated && (
+                <NavLink to="/amigos" className={navLinkClass}>
+                  <span className="inline-flex items-center gap-1.5">
+                    Amigos
+                    {pendingRequestsCount > 0 && (
+                      <span className="flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold leading-none text-white">
+                        {pendingRequestsCount > 9 ? '9+' : pendingRequestsCount}
+                      </span>
+                    )}
+                  </span>
+                </NavLink>
+              )}
               {isModerator && (
                 <NavLink to="/moderation" className={navLinkClass}>
                   Moderación
@@ -280,6 +315,7 @@ export function Layout() {
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wider text-muted">Comunidad</h3>
             <ul className="mt-3 space-y-2 text-sm">
+              <li><Link to="/amigos" className="text-secondary hover:text-accent-text">Amigos y compañeros</Link></li>
               <li><Link to="/resources/new" className="text-secondary hover:text-accent-text">Compartir apunte</Link></li>
               <li><Link to="/exams/import" className="text-secondary hover:text-accent-text">Importar examen</Link></li>
               <li><Link to="/guides/import" className="text-secondary hover:text-accent-text">Importar guía</Link></li>

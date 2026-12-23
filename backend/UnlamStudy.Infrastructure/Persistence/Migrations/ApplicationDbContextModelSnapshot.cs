@@ -187,6 +187,48 @@ namespace UnlamStudy.Infrastructure.Persistence.Migrations
                     b.ToTable("ExamAttempts", (string)null);
                 });
 
+            modelBuilder.Entity("UnlamStudy.Domain.Entities.Friendship", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AddresseeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("HighUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("LowUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("RequesterId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("RespondedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AddresseeId", "Status");
+
+                    b.HasIndex("LowUserId", "HighUserId")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Friendships_LowUserId_HighUserId");
+
+                    b.HasIndex("RequesterId", "Status");
+
+                    b.ToTable("Friendships", (string)null);
+                });
+
             modelBuilder.Entity("UnlamStudy.Domain.Entities.GuideCompletion", b =>
                 {
                     b.Property<Guid>("Id")
@@ -285,6 +327,60 @@ namespace UnlamStudy.Infrastructure.Persistence.Migrations
                         .HasFilter("\"Status\" = 'Pending'");
 
                     b.ToTable("NoteEditProposals", (string)null);
+                });
+
+            modelBuilder.Entity("UnlamStudy.Domain.Entities.Notification", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ActorUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsRead")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTime?>("ReadAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReferenceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("character varying(150)");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ActorUserId");
+
+                    b.HasIndex("ReferenceId", "Type");
+
+                    b.HasIndex("UserId", "CreatedAt");
+
+                    b.HasIndex("UserId", "IsRead", "CreatedAt");
+
+                    b.ToTable("Notifications", (string)null);
                 });
 
             modelBuilder.Entity("UnlamStudy.Domain.Entities.OtpRequestLog", b =>
@@ -699,6 +795,21 @@ namespace UnlamStudy.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("UnlamStudy.Domain.Entities.Friendship", b =>
+                {
+                    b.HasOne("UnlamStudy.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("AddresseeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("UnlamStudy.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("RequesterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("UnlamStudy.Domain.Entities.GuideCompletion", b =>
                 {
                     b.HasOne("UnlamStudy.Domain.Entities.StudyGuide", null)
@@ -732,6 +843,20 @@ namespace UnlamStudy.Infrastructure.Persistence.Migrations
                         .WithMany()
                         .HasForeignKey("ReviewedById")
                         .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("UnlamStudy.Domain.Entities.Notification", b =>
+                {
+                    b.HasOne("UnlamStudy.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("ActorUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("UnlamStudy.Domain.Entities.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("UnlamStudy.Domain.Entities.Resource", b =>
