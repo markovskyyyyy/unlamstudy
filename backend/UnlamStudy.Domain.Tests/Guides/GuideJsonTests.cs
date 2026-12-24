@@ -239,4 +239,162 @@ public class GuideJsonTests
         var mcAfter = roundTripped.CheckAnswer(1, GuideQuizKind.MultipleChoice, 0, "Secundario");
         mcAfter.Should().Be(mcBefore);
     }
+
+    [Fact]
+    public void Parse_WhenJsonExceedsMaximumLength_ShouldThrow()
+    {
+        var json = "{" + new string(' ', GuideJson.MaxJsonLength) + "}";
+
+        var act = () => GuideJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*no puede superar*");
+    }
+
+    [Fact]
+    public void Parse_WhenTitleExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        { "titulo": "{{new string('x', GuideJson.MaxTitleLength + 1)}}",
+          "temas": [ { "titulo": "Tema", "contenido": "x" } ] }
+        """;
+
+        var act = () => GuideJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*título de la guía*");
+    }
+
+    [Fact]
+    public void Parse_WhenDescriptionExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        { "descripcion": "{{new string('x', GuideJson.MaxDescriptionLength + 1)}}",
+          "temas": [ { "titulo": "Tema", "contenido": "x" } ] }
+        """;
+
+        var act = () => GuideJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*descripción de la guía*");
+    }
+
+    [Fact]
+    public void Parse_WhenTooManyTopics_ShouldThrow()
+    {
+        var topics = string.Join(", ", Enumerable.Range(0, GuideJson.MaxTopics + 1)
+            .Select(index => $$"""{ "titulo": "Tema {{index}}", "contenido": "x" }"""));
+        var json = $$"""{ "temas": [ {{topics}} ] }""";
+
+        var act = () => GuideJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*más de 50 temas*");
+    }
+
+    [Fact]
+    public void Parse_WhenTopicHasTooManyBlocks_ShouldThrow()
+    {
+        var blocks = string.Join(", ", Enumerable.Repeat("\"Párrafo.\"", GuideJson.MaxBlocksPerTopic + 1));
+        var json = $$"""
+        { "temas": [ { "titulo": "Tema", "contenido": [ {{blocks}} ] } ] }
+        """;
+
+        var act = () => GuideJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*más de 200 bloques*");
+    }
+
+    [Fact]
+    public void Parse_WhenListHasTooManyItems_ShouldThrow()
+    {
+        var items = string.Join(", ", Enumerable.Range(0, GuideJson.MaxListItems + 1).Select(index => $"\"Ítem {index}\""));
+        var json = $$"""
+        { "temas": [ { "titulo": "Tema", "contenido": [
+          { "tipo": "lista", "items": [ {{items}} ] } ] } ] }
+        """;
+
+        var act = () => GuideJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*más de 100 elementos*");
+    }
+
+    [Fact]
+    public void Parse_WhenTopicHasTooManyTrueFalseQuestions_ShouldThrow()
+    {
+        var questions = string.Join(", ", Enumerable.Repeat("""{ "enunciado": "x", "respuesta": true }""", GuideJson.MaxQuestionsPerTopic + 1));
+        var json = $$"""
+        { "temas": [ { "titulo": "Tema", "contenido": "x",
+          "verdadero_falso": [ {{questions}} ] } ] }
+        """;
+
+        var act = () => GuideJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*más de 100 preguntas de Verdadero/Falso*");
+    }
+
+    [Fact]
+    public void Parse_WhenTopicHasTooManyMultipleChoiceQuestions_ShouldThrow()
+    {
+        var questions = string.Join(", ", Enumerable.Repeat(
+            """{ "enunciado": "x", "opciones": ["a", "b"], "respuesta": "a" }""",
+            GuideJson.MaxQuestionsPerTopic + 1));
+        var json = $$"""
+        { "temas": [ { "titulo": "Tema", "contenido": "x",
+          "multiple_choice": [ {{questions}} ] } ] }
+        """;
+
+        var act = () => GuideJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*más de 100 preguntas de Multiple Choice*");
+    }
+
+    [Fact]
+    public void Parse_WhenQuestionHasTooManyOptions_ShouldThrow()
+    {
+        var options = string.Join(", ", Enumerable.Range(0, GuideJson.MaxOptions + 1).Select(index => $"\"o{index}\""));
+        var json = $$"""
+        { "temas": [ { "titulo": "Tema", "contenido": "x",
+          "multiple_choice": [ { "enunciado": "x", "opciones": [ {{options}} ], "respuesta": "o0" } ] } ] }
+        """;
+
+        var act = () => GuideJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*más de 20 opciones*");
+    }
+
+    [Fact]
+    public void Parse_WhenOptionExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        { "temas": [ { "titulo": "Tema", "contenido": "x",
+          "multiple_choice": [ { "enunciado": "x",
+            "opciones": [ "a", "{{new string('b', GuideJson.MaxOptionLength + 1)}}" ], "respuesta": "a" } ] } ] }
+        """;
+
+        var act = () => GuideJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*supera los 1000 caracteres*");
+    }
+
+    [Fact]
+    public void Parse_WhenContentTextExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        { "temas": [ { "titulo": "Tema", "contenido": "{{new string('x', GuideJson.MaxTextLength + 1)}}" } ] }
+        """;
+
+        var act = () => GuideJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*contenido de un tema*");
+    }
+
+    [Fact]
+    public void Parse_WhenQuestionTextExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        { "temas": [ { "titulo": "Tema", "contenido": "x",
+          "verdadero_falso": [ { "enunciado": "{{new string('x', GuideJson.MaxTextLength + 1)}}", "respuesta": true } ] } ] }
+        """;
+
+        var act = () => GuideJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*enunciado de Verdadero/Falso*");
+    }
 }

@@ -17,17 +17,21 @@ public class ResourceService : IResourceService
     private readonly ISubjectRepository _subjectRepository;
     private readonly IUserRepository _userRepository;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IContributionQuotaService _contributionQuotaService;
 
     public ResourceService(
         IResourceRepository resourceRepository,
         ISubjectRepository subjectRepository,
         IUserRepository userRepository,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        IContributionQuotaService contributionQuotaService)
     {
         _resourceRepository = resourceRepository ?? throw new ArgumentNullException(nameof(resourceRepository));
         _subjectRepository = subjectRepository ?? throw new ArgumentNullException(nameof(subjectRepository));
         _userRepository = userRepository ?? throw new ArgumentNullException(nameof(userRepository));
         _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
+        _contributionQuotaService = contributionQuotaService
+            ?? throw new ArgumentNullException(nameof(contributionQuotaService));
     }
 
     public async Task<ResourceDto> CreateResourceAsync(
@@ -57,15 +61,31 @@ public class ResourceService : IResourceService
             request.ResourceType,
             uploadedById);
 
+        await _contributionQuotaService.EnsureCanContributeAsync(uploadedById, cancellationToken);
+
         await _resourceRepository.AddAsync(resource, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return ResourceMapping.ToDto(resource);
     }
 
-    public async Task<ResourceDto> ApproveResourceAsync(Guid resourceId, CancellationToken cancellationToken = default)
+    /// <summary>Aprueba un recurso; el revisor no puede ser su propio autor.</summary>
+    public async Task<ResourceDto> ApproveResourceAsync(
+        Guid resourceId,
+        Guid reviewerId,
+        CancellationToken cancellationToken = default)
     {
+        if (reviewerId == Guid.Empty)
+        {
+            throw new DomainException("La aprobación debe indicar quién la revisó.");
+        }
+
         var resource = await GetResourceOrThrowAsync(resourceId, cancellationToken);
+
+        if (resource.UploadedById == reviewerId)
+        {
+            throw new DomainException("No podés aprobar tu propio recurso.");
+        }
 
         // Lanza DomainException si ya estaba aprobado, evitando duplicar reputación.
         resource.Approve();

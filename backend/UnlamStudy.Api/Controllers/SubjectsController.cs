@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using UnlamStudy.Api.Configuration;
 using UnlamStudy.Api.Extensions;
 using UnlamStudy.Application.Abstractions.Services;
 using UnlamStudy.Application.Dtos.Subjects;
@@ -138,6 +139,7 @@ public class SubjectsController : ControllerBase
     [HttpPost("{subjectId:guid}/unit-proposals")]
     [Authorize]
     [EnableRateLimiting("contributions")]
+    [RequestSizeLimit(RequestSizeLimits.UnitProposal)]
     [ProducesResponseType(typeof(UnitProposalDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]

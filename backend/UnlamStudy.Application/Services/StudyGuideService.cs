@@ -17,15 +17,19 @@ public class StudyGuideService : IStudyGuideService
     private readonly IStudyGuideRepository _guideRepository;
     private readonly IUserRepository _userRepository;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IContributionQuotaService _contributionQuotaService;
 
     public StudyGuideService(
         IStudyGuideRepository guideRepository,
         IUserRepository userRepository,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        IContributionQuotaService contributionQuotaService)
     {
         _guideRepository = guideRepository ?? throw new ArgumentNullException(nameof(guideRepository));
         _userRepository = userRepository ?? throw new ArgumentNullException(nameof(userRepository));
         _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
+        _contributionQuotaService = contributionQuotaService
+            ?? throw new ArgumentNullException(nameof(contributionQuotaService));
     }
 
     public async Task<StudyGuideSummaryDto> ImportAsync(
@@ -50,6 +54,8 @@ public class StudyGuideService : IStudyGuideService
             imported.Description,
             imported.Document,
             uploadedById);
+
+        await _contributionQuotaService.EnsureCanContributeAsync(uploadedById, cancellationToken);
 
         await _guideRepository.AddAsync(guide, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);

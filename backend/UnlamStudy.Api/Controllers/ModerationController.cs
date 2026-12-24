@@ -58,13 +58,17 @@ public class ModerationController : ControllerBase
     [ProducesResponseType(typeof(ResourceDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
-    public Task<ActionResult<ResourceDto>> Approve(Guid id, CancellationToken cancellationToken) =>
-        ExecuteModerationAsync(
+    public async Task<ActionResult<ResourceDto>> Approve(Guid id, CancellationToken cancellationToken)
+    {
+        var reviewerId = User.GetUserId();
+        return await ExecuteModerationAsync(
             "aprobar",
             "recurso",
             id,
             "aprobado",
-            () => _resourceService.ApproveResourceAsync(id, cancellationToken));
+            () => _resourceService.ApproveResourceAsync(id, reviewerId, cancellationToken),
+            reviewerId);
+    }
 
     /// <summary>Rechaza un recurso propuesto dejando un motivo opcional para su autor.</summary>
     [HttpPatch("resources/{id:guid}/reject")]
@@ -149,13 +153,17 @@ public class ModerationController : ControllerBase
     [ProducesResponseType(typeof(ExamSummaryDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
-    public Task<ActionResult<ExamSummaryDto>> ApproveExam(Guid id, CancellationToken cancellationToken) =>
-        ExecuteModerationAsync(
+    public async Task<ActionResult<ExamSummaryDto>> ApproveExam(Guid id, CancellationToken cancellationToken)
+    {
+        var reviewerId = User.GetUserId();
+        return await ExecuteModerationAsync(
             "aprobar",
             "examen",
             id,
             "aprobado",
-            () => _examService.ApproveAsync(id, cancellationToken));
+            () => _examService.ApproveAsync(id, reviewerId, cancellationToken),
+            reviewerId);
+    }
 
     /// <summary>Rechaza un examen propuesto dejando un motivo opcional para su autor.</summary>
     [HttpPatch("exams/{id:guid}/reject")]

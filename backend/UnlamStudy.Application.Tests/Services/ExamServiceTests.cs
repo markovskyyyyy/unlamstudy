@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Moq;
 using UnlamStudy.Application.Abstractions.Persistence;
+using UnlamStudy.Application.Abstractions.Services;
 using UnlamStudy.Application.Dtos.Exams;
 using UnlamStudy.Application.Seed;
 using UnlamStudy.Application.Services;
@@ -16,8 +17,16 @@ public class ExamServiceTests
     private readonly Mock<IExamRepository> _exams = new();
     private readonly Mock<IUserRepository> _users = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
+    private readonly Mock<IContributionQuotaService> _contributionQuota = new();
 
-    private ExamService CreateSut() => new(_exams.Object, _users.Object, _unitOfWork.Object);
+    public ExamServiceTests()
+    {
+        _contributionQuota
+            .Setup(q => q.EnsureCanContributeAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+    }
+
+    private ExamService CreateSut() => new(_exams.Object, _users.Object, _unitOfWork.Object, _contributionQuota.Object);
 
     private static Exam BuildExam(
         Guid subjectId,
@@ -71,6 +80,25 @@ public class ExamServiceTests
         captured.Should().NotBeNull();
         captured!.UploadedById.Should().Be(userId);
         _unitOfWork.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ImportAsync_WhenContributionQuotaReached_ShouldThrowRateLimitAndNotPersist()
+    {
+        var subjectId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        _contributionQuota
+            .Setup(q => q.EnsureCanContributeAsync(userId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RateLimitException("Límite alcanzado.", 3600));
+        var sut = CreateSut();
+
+        var act = () => sut.ImportAsync(
+            new CreateExamDto(subjectId, EnglishMidTermExams.JsonDocuments[0]),
+            userId);
+
+        await act.Should().ThrowAsync<RateLimitException>();
+        _exams.Verify(repo => repo.AddAsync(It.IsAny<Exam>(), It.IsAny<CancellationToken>()), Times.Never);
+        _unitOfWork.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -186,12 +214,29 @@ public class ExamServiceTests
 
         var sut = CreateSut();
 
-        var result = await sut.ApproveAsync(exam.Id);
+        var result = await sut.ApproveAsync(exam.Id, Guid.NewGuid());
 
         result.Status.Should().Be(ExamStatus.Approved);
         uploader.ReputationPoints.Should().Be(ExamService.ReputationPointsPerApprovedExam);
         _exams.Verify(repo => repo.Update(exam), Times.Once);
         _unitOfWork.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ApproveAsync_WhenReviewerIsUploader_ShouldThrowAndNotSave()
+    {
+        var uploaderId = Guid.NewGuid();
+        var exam = BuildExam(Guid.NewGuid(), uploaderId);
+        _exams.Setup(repo => repo.GetByIdAsync(exam.Id, It.IsAny<CancellationToken>())).ReturnsAsync(exam);
+        var sut = CreateSut();
+
+        var act = () => sut.ApproveAsync(exam.Id, uploaderId);
+
+        await act.Should().ThrowAsync<DomainException>().WithMessage("*propio*");
+        exam.Status.Should().Be(ExamStatus.Pending);
+        _users.Verify(repo => repo.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        _exams.Verify(repo => repo.Update(exam), Times.Never);
+        _unitOfWork.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -201,7 +246,7 @@ public class ExamServiceTests
             .ReturnsAsync((Exam?)null);
         var sut = CreateSut();
 
-        var act = () => sut.ApproveAsync(Guid.NewGuid());
+        var act = () => sut.ApproveAsync(Guid.NewGuid(), Guid.NewGuid());
 
         await act.Should().ThrowAsync<KeyNotFoundException>();
     }
@@ -270,6 +315,59 @@ public class ExamServiceTests
         result.Total.Should().Be(6);
         result.Score.Should().Be(6);
         result.Grade.Should().Be(10);
+    }
+
+    [Fact]
+    public async Task GradeAsync_WhenExamIsPending_ShouldThrowNotFound()
+    {
+        var exam = BuildExam(Guid.NewGuid(), Guid.NewGuid(), ExamStatus.Pending);
+        _exams.Setup(repo => repo.GetByIdAsync(exam.Id, It.IsAny<CancellationToken>())).ReturnsAsync(exam);
+        var sut = CreateSut();
+
+        var act = () => sut.GradeAsync(new GradeExamRequestDto(new[]
+        {
+            new ExamAnswerDto(exam.Id, "a:1", "is")
+        }));
+
+        await act.Should().ThrowAsync<KeyNotFoundException>();
+    }
+
+    [Fact]
+    public async Task GradeAsync_WhenTooManyAnswers_ShouldThrowDomainExceptionWithoutHittingRepository()
+    {
+        var answers = Enumerable.Range(0, ExamService.MaxAnswersPerRequest + 1)
+            .Select(_ => new ExamAnswerDto(Guid.NewGuid(), "a:1", "is"))
+            .ToList();
+        var sut = CreateSut();
+
+        var act = () => sut.GradeAsync(new GradeExamRequestDto(answers));
+
+        await act.Should().ThrowAsync<DomainException>().WithMessage("*200*");
+        _exams.Verify(repo => repo.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task GradeAsync_WhenItemKeyExceedsLimit_ShouldThrowDomainException()
+    {
+        var answer = new ExamAnswerDto(Guid.NewGuid(), new string('k', ExamService.MaxItemKeyLength + 1), "is");
+        var sut = CreateSut();
+
+        var act = () => sut.GradeAsync(new GradeExamRequestDto(new[] { answer }));
+
+        await act.Should().ThrowAsync<DomainException>().WithMessage("*100*");
+        _exams.Verify(repo => repo.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task GradeAsync_WhenAnswerValueExceedsLimit_ShouldThrowDomainException()
+    {
+        var answer = new ExamAnswerDto(Guid.NewGuid(), "a:1", new string('v', ExamService.MaxAnswerValueLength + 1));
+        var sut = CreateSut();
+
+        var act = () => sut.GradeAsync(new GradeExamRequestDto(new[] { answer }));
+
+        await act.Should().ThrowAsync<DomainException>().WithMessage("*1000*");
+        _exams.Verify(repo => repo.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

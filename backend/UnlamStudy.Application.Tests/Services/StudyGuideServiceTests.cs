@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Moq;
 using UnlamStudy.Application.Abstractions.Persistence;
+using UnlamStudy.Application.Abstractions.Services;
 using UnlamStudy.Application.Dtos.Guides;
 using UnlamStudy.Application.Seed;
 using UnlamStudy.Application.Services;
@@ -16,8 +17,16 @@ public class StudyGuideServiceTests
     private readonly Mock<IStudyGuideRepository> _guides = new();
     private readonly Mock<IUserRepository> _users = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
+    private readonly Mock<IContributionQuotaService> _contributionQuota = new();
 
-    private StudyGuideService CreateSut() => new(_guides.Object, _users.Object, _unitOfWork.Object);
+    public StudyGuideServiceTests()
+    {
+        _contributionQuota
+            .Setup(q => q.EnsureCanContributeAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+    }
+
+    private StudyGuideService CreateSut() => new(_guides.Object, _users.Object, _unitOfWork.Object, _contributionQuota.Object);
 
     private static StudyGuide BuildGuide(
         Guid subjectId,
@@ -113,6 +122,23 @@ public class StudyGuideServiceTests
             .Should().OnlyContain(question => !string.IsNullOrWhiteSpace(question.Explanation));
         imported.Document.Topics.SelectMany(topic => topic.MultipleChoice)
             .Should().OnlyContain(question => !string.IsNullOrWhiteSpace(question.Explanation));
+    }
+
+    [Fact]
+    public async Task ImportAsync_WhenContributionQuotaReached_ShouldThrowRateLimitAndNotPersist()
+    {
+        var subjectId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        _contributionQuota
+            .Setup(q => q.EnsureCanContributeAsync(userId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RateLimitException("Límite alcanzado.", 3600));
+        var sut = CreateSut();
+
+        var act = () => sut.ImportAsync(new CreateStudyGuideDto(subjectId, SampleJson), userId);
+
+        await act.Should().ThrowAsync<RateLimitException>();
+        _guides.Verify(repo => repo.AddAsync(It.IsAny<StudyGuide>(), It.IsAny<CancellationToken>()), Times.Never);
+        _unitOfWork.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

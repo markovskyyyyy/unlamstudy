@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using UnlamStudy.Api.Configuration;
 using UnlamStudy.Api.Extensions;
 using UnlamStudy.Application.Abstractions.Services;
 using UnlamStudy.Application.Dtos.Guides;
@@ -27,9 +29,12 @@ public class StudyGuidesController : ControllerBase
     /// </summary>
     [HttpPost]
     [Authorize]
+    [EnableRateLimiting("contributions")]
+    [RequestSizeLimit(RequestSizeLimits.ExamOrGuideImport)]
     [ProducesResponseType(typeof(StudyGuideSummaryDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<StudyGuideSummaryDto>> Import(
         [FromBody] CreateStudyGuideDto request,
         CancellationToken cancellationToken)
@@ -43,6 +48,7 @@ public class StudyGuidesController : ControllerBase
     /// <summary>Reemplaza el contenido de una guía a partir de su JSON editado (solo Moderator/Admin).</summary>
     [HttpPut("{id:guid}")]
     [Authorize(Roles = "Moderator,Admin")]
+    [RequestSizeLimit(RequestSizeLimits.ExamOrGuideImport)]
     [ProducesResponseType(typeof(StudyGuideSummaryDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

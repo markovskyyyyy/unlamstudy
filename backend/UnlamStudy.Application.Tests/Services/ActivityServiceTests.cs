@@ -166,6 +166,45 @@ public class ActivityServiceTests
     }
 
     [Fact]
+    public async Task RecordExamAttemptAsync_WhenTooManyAnswers_ShouldThrowDomainExceptionWithoutHittingRepository()
+    {
+        var answers = Enumerable.Range(0, ExamService.MaxAnswersPerRequest + 1)
+            .Select(_ => new ExamAnswerDto(Guid.NewGuid(), "a:1", "is"))
+            .ToList();
+        var sut = CreateSut();
+
+        var act = () => sut.RecordExamAttemptAsync(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            new RecordExamAttemptDto(answers));
+
+        await act.Should().ThrowAsync<DomainException>().WithMessage("*200*");
+        _exams.Verify(
+            repo => repo.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        _attempts.Verify(
+            repo => repo.AddAsync(It.IsAny<ExamAttempt>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task RecordExamAttemptAsync_WhenAnswerValueExceedsLimit_ShouldThrowDomainExceptionWithoutHittingRepository()
+    {
+        var answer = new ExamAnswerDto(Guid.NewGuid(), "a:1", new string('x', ExamService.MaxAnswerValueLength + 1));
+        var sut = CreateSut();
+
+        var act = () => sut.RecordExamAttemptAsync(
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            new RecordExamAttemptDto(new[] { answer }));
+
+        await act.Should().ThrowAsync<DomainException>().WithMessage("*1000*");
+        _exams.Verify(
+            repo => repo.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
     public async Task RecordGuideCompletionAsync_ShouldPersistCompletionAndReturnPercentage()
     {
         var userId = Guid.NewGuid();

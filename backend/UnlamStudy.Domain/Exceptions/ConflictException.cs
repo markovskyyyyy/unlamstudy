@@ -10,4 +10,9 @@ public class ConflictException : Exception
         : base(message)
     {
     }
+
+    public ConflictException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
 }

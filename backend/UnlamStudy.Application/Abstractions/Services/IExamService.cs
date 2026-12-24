@@ -11,7 +11,11 @@ public interface IExamService
 
     Task<ExamDetailDto> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
 
-    Task<ExamSummaryDto> ApproveAsync(Guid id, CancellationToken cancellationToken = default);
+    /// <summary>Aprueba un examen; el revisor no puede ser su propio autor.</summary>
+    Task<ExamSummaryDto> ApproveAsync(
+        Guid id,
+        Guid reviewerId,
+        CancellationToken cancellationToken = default);
 
     Task<ExamSummaryDto> RejectAsync(Guid id, CancellationToken cancellationToken = default);
 

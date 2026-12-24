@@ -411,4 +411,243 @@ public class ExamJsonTests
         imported.Document.Scale.IsBandBased.Should().BeTrue();
         imported.Document.Scale.GradeFor(70).Should().Be(8);
     }
+
+    [Fact]
+    public void Parse_WhenJsonExceedsMaximumLength_ShouldThrow()
+    {
+        var json = "{" + new string(' ', ExamJson.MaxJsonLength) + "}";
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*no puede superar*");
+    }
+
+    [Fact]
+    public void Parse_WhenTitleExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        {
+          "evaluacion": "{{new string('x', ExamJson.MaxTitleLength + 1)}}",
+          "secciones": [ { "id": "a", "items": [ { "respuesta": "a" } ] } ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*título del examen*");
+    }
+
+    [Fact]
+    public void Parse_WhenDescriptionExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        {
+          "descripcion": "{{new string('x', ExamJson.MaxDescriptionLength + 1)}}",
+          "secciones": [ { "id": "a", "items": [ { "respuesta": "a" } ] } ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*descripción del examen*");
+    }
+
+    [Fact]
+    public void Parse_WhenTooManySections_ShouldThrow()
+    {
+        var sections = string.Join(", ", Enumerable.Range(0, ExamJson.MaxSections + 1)
+            .Select(index => $$"""{ "id": "s{{index}}", "items": [ { "respuesta": "a" } ] }"""));
+        var json = $$"""{ "secciones": [ {{sections}} ] }""";
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*más de 50 secciones*");
+    }
+
+    [Fact]
+    public void Parse_WhenSectionHasTooManyItems_ShouldThrow()
+    {
+        var items = string.Join(", ", Enumerable.Repeat("""{ "respuesta": "a" }""", ExamJson.MaxItemsPerSection + 1));
+        var json = $$"""{ "secciones": [ { "id": "a", "items": [ {{items}} ] } ] }""";
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*no puede tener más de 200 ítems*");
+    }
+
+    [Fact]
+    public void Parse_WhenExamHasTooManyItemsInTotal_ShouldThrow()
+    {
+        static string Section(string id, int count) =>
+            $$"""{ "id": "{{id}}", "items": [ {{string.Join(", ", Enumerable.Repeat("""{ "respuesta": "a" }""", count))}} ] }""";
+
+        var json = $$"""
+        {
+          "secciones": [
+            {{Section("a", 200)}},
+            {{Section("b", 200)}},
+            {{Section("c", 101)}}
+          ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*más de 500 ítems en total*");
+    }
+
+    [Fact]
+    public void Parse_WhenSectionIdExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        {
+          "secciones": [ { "id": "{{new string('a', ExamJson.MaxSectionIdLength + 1)}}",
+            "items": [ { "respuesta": "a" } ] } ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*id de la sección*");
+    }
+
+    [Fact]
+    public void Parse_WhenInstructionExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        {
+          "secciones": [ { "id": "a",
+            "instruccion": "{{new string('x', ExamJson.MaxInstructionLength + 1)}}",
+            "items": [ { "respuesta": "a" } ] } ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*instrucción de la sección*");
+    }
+
+    [Fact]
+    public void Parse_WhenPassageExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        {
+          "secciones": [ { "id": "a",
+            "texto": "{{new string('x', ExamJson.MaxPassageLength + 1)}}",
+            "items": [ { "respuesta": "a" } ] } ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*texto de apoyo de la sección*");
+    }
+
+    [Fact]
+    public void Parse_WhenItemHasTooManyOptions_ShouldThrow()
+    {
+        var options = string.Join(", ", Enumerable.Range(0, ExamJson.MaxOptions + 1).Select(index => $"\"o{index}\""));
+        var json = $$"""
+        {
+          "secciones": [ { "id": "a", "items": [ { "opciones": [ {{options}} ], "respuesta": "o0" } ] } ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*más de 20 opciones*");
+    }
+
+    [Fact]
+    public void Parse_WhenOptionExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        {
+          "secciones": [ { "id": "a", "items": [ {
+            "opciones": ["a", "{{new string('b', ExamJson.MaxOptionLength + 1)}}"], "respuesta": "a" } ] } ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*supera los 1000 caracteres*");
+    }
+
+    [Fact]
+    public void Parse_WhenItemPromptExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        {
+          "secciones": [ { "id": "a", "items": [ {
+            "enunciado": "{{new string('x', ExamJson.MaxTextLength + 1)}}", "respuesta": "a" } ] } ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*enunciado del ítem*");
+    }
+
+    [Fact]
+    public void Parse_WhenResolutionHasTooManySteps_ShouldThrow()
+    {
+        var steps = string.Join(", ", Enumerable.Repeat("\"Paso.\"", ExamJson.MaxSteps + 1));
+        var json = $$"""
+        {
+          "secciones": [ { "id": "e", "tipo": "open",
+            "items": [ { "enunciado": "Resolver.", "pasos": [ {{steps}} ] } ] } ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*más de 100 pasos*");
+    }
+
+    [Fact]
+    public void Parse_WhenResolutionStepExceedsMaximumLength_ShouldThrow()
+    {
+        var json = $$"""
+        {
+          "secciones": [ { "id": "e", "tipo": "open",
+            "items": [ { "enunciado": "Resolver.",
+              "pasos": [ "{{new string('p', ExamJson.MaxStepLength + 1)}}" ] } ] } ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*paso de la resolución*");
+    }
+
+    [Fact]
+    public void Parse_WhenDialogueHasTooManyTurns_ShouldThrow()
+    {
+        var turns = string.Join(", ", Enumerable.Repeat("""{ "texto": "Hola." }""", ExamJson.MaxDialogueTurns + 1));
+        var json = $$"""
+        {
+          "secciones": [ { "id": "d", "tipo": "dialogo", "guion": [ {{turns}} ] } ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*más de 200 turnos*");
+    }
+
+    [Fact]
+    public void Parse_WhenScaleHasTooManyBands_ShouldThrow()
+    {
+        var bands = string.Join(", ", Enumerable.Repeat("""{ "min": 0, "max": 100, "nota": 10 }""", ExamJson.MaxScaleBands + 1));
+        var json = $$"""
+        {
+          "escala": { "bandas": [ {{bands}} ] },
+          "secciones": [ { "id": "a", "items": [ { "respuesta": "a" } ] } ]
+        }
+        """;
+
+        var act = () => ExamJson.Parse(json);
+
+        act.Should().Throw<DomainException>().WithMessage("*más de 50 bandas*");
+    }
 }

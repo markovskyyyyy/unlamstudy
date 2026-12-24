@@ -53,6 +53,10 @@ public class AuthChallengeConfiguration : IEntityTypeConfiguration<AuthChallenge
         builder.Property(challenge => challenge.MaxAttempts)
             .IsRequired();
 
+        // En PostgreSQL se mapea a la columna de sistema xmin: no requiere migración.
+        builder.Property(challenge => challenge.RowVersion)
+            .IsRowVersion();
+
         builder.HasIndex(challenge => challenge.Email);
         builder.HasIndex(challenge => challenge.ExpiresAt);
 

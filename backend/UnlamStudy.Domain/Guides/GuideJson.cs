@@ -15,11 +15,28 @@ public sealed record ImportedGuide(string Title, string Description, GuideDocume
 /// </summary>
 public static class GuideJson
 {
+    public const int MaxJsonLength = 1_000_000;
+    public const int MaxTitleLength = 200;
+    public const int MaxDescriptionLength = 1000;
+    public const int MaxTopics = 50;
+    public const int MaxBlocksPerTopic = 200;
+    public const int MaxListItems = 100;
+    public const int MaxQuestionsPerTopic = 100;
+    public const int MaxOptions = 20;
+    public const int MaxOptionLength = 1000;
+    public const int MaxTextLength = 20_000;
+
     public static ImportedGuide Parse(string? json)
     {
         if (string.IsNullOrWhiteSpace(json))
         {
             throw new DomainException("La guía está vacía: se esperaba un objeto JSON.");
+        }
+
+        if (json.Length > MaxJsonLength)
+        {
+            throw new DomainException(
+                $"El JSON de la guía no puede superar los {MaxJsonLength} caracteres.");
         }
 
         JsonDocument parsed;
@@ -42,6 +59,10 @@ public static class GuideJson
 
             var title = (GetString(root, "titulo", "title", "nombre", "guia") ?? string.Empty).Trim();
             var description = (GetString(root, "descripcion", "description") ?? string.Empty).Trim();
+
+            ValidateMaxLength(title, MaxTitleLength, "El título de la guía");
+            ValidateMaxLength(description, MaxDescriptionLength, "La descripción de la guía");
+
             var topics = ParseTopics(root);
 
             return new ImportedGuide(title, description, new GuideDocument(topics));
@@ -62,6 +83,12 @@ public static class GuideJson
 
         if (element.ValueKind == JsonValueKind.Array)
         {
+            if (element.GetArrayLength() > MaxTopics)
+            {
+                throw new DomainException(
+                    $"La guía no puede tener más de {MaxTopics} temas.");
+            }
+
             var index = 0;
             foreach (var raw in element.EnumerateArray())
             {
@@ -73,6 +100,12 @@ public static class GuideJson
         {
             foreach (var property in element.EnumerateObject())
             {
+                if (topics.Count >= MaxTopics)
+                {
+                    throw new DomainException(
+                        $"La guía no puede tener más de {MaxTopics} temas.");
+                }
+
                 var number = int.TryParse(property.Name, out var parsedNumber) ? parsedNumber : topics.Count + 1;
                 topics.Add(ParseTopic(property.Value, number));
             }
@@ -99,6 +132,8 @@ public static class GuideJson
 
         var number = GetInt(element, "numero", "number", "n", "orden", "indice") ?? fallbackNumber;
         var title = GetString(element, "titulo", "title", "nombre", "tema") ?? string.Empty;
+        ValidateMaxLength(title, MaxTitleLength, "El título del tema");
+
         var content = ParseContent(element);
         var trueFalse = ParseTrueFalse(element);
         var multipleChoice = ParseMultipleChoice(element);
@@ -121,7 +156,9 @@ public static class GuideJson
         switch (value.ValueKind)
         {
             case JsonValueKind.String:
-                blocks.Add(GuideBlock.Paragraph(value.GetString() ?? string.Empty));
+                var rawText = value.GetString() ?? string.Empty;
+                ValidateMaxLength(rawText, MaxTextLength, "El contenido de un tema");
+                AddBlock(blocks, GuideBlock.Paragraph(rawText));
                 break;
 
             case JsonValueKind.Array:
@@ -132,7 +169,8 @@ public static class GuideJson
                         var paragraph = raw.GetString();
                         if (!string.IsNullOrWhiteSpace(paragraph))
                         {
-                            blocks.Add(GuideBlock.Paragraph(paragraph));
+                            ValidateMaxLength(paragraph, MaxTextLength, "El contenido de un tema");
+                            AddBlock(blocks, GuideBlock.Paragraph(paragraph));
                         }
 
                         continue;
@@ -149,11 +187,13 @@ public static class GuideJson
 
                     if (type == GuideBlockType.List)
                     {
-                        blocks.Add(GuideBlock.Bullets(items));
+                        ValidateTextList(items, MaxListItems, "Una lista de la guía");
+                        AddBlock(blocks, GuideBlock.Bullets(items));
                     }
                     else if (!string.IsNullOrWhiteSpace(text))
                     {
-                        blocks.Add(type == GuideBlockType.Heading
+                        ValidateMaxLength(text, MaxTextLength, "El contenido de un tema");
+                        AddBlock(blocks, type == GuideBlockType.Heading
                             ? GuideBlock.Heading(text)
                             : GuideBlock.Paragraph(text));
                     }
@@ -186,6 +226,12 @@ public static class GuideJson
         {
             index++;
 
+            if (questions.Count >= MaxQuestionsPerTopic)
+            {
+                throw new DomainException(
+                    $"Un tema no puede tener más de {MaxQuestionsPerTopic} preguntas de Verdadero/Falso.");
+            }
+
             if (raw.ValueKind != JsonValueKind.Object)
             {
                 throw new DomainException("Cada pregunta de Verdadero/Falso debe ser un objeto JSON.");
@@ -197,6 +243,9 @@ public static class GuideJson
                 ?? throw new DomainException(
                     $"El ítem {index} de Verdadero/Falso no indica 'respuesta' (true/false).");
             var explanation = GetString(raw, "explicacion", "explanation", "feedback", "justificacion", "porque");
+
+            ValidateMaxLength(statement, MaxTextLength, "El enunciado de Verdadero/Falso");
+            ValidateMaxLength(explanation, MaxTextLength, "La explicación de Verdadero/Falso");
 
             questions.Add(new TrueFalseQuestion(statement, answer, explanation));
         }
@@ -222,6 +271,12 @@ public static class GuideJson
         {
             index++;
 
+            if (questions.Count >= MaxQuestionsPerTopic)
+            {
+                throw new DomainException(
+                    $"Un tema no puede tener más de {MaxQuestionsPerTopic} preguntas de Multiple Choice.");
+            }
+
             if (raw.ValueKind != JsonValueKind.Object)
             {
                 throw new DomainException("Cada pregunta de Multiple Choice debe ser un objeto JSON.");
@@ -232,6 +287,11 @@ public static class GuideJson
             var explanation = GetString(raw, "explicacion", "explanation", "feedback", "justificacion", "porque");
             var correctIndex = GetInt(raw, "indice", "index", "correcta_indice");
             var answer = GetString(raw, "respuesta", "answer", "correcta", "opcion_correcta");
+
+            ValidateMaxLength(prompt, MaxTextLength, "El enunciado de Multiple Choice");
+            ValidateMaxLength(explanation, MaxTextLength, "La explicación de Multiple Choice");
+            ValidateMaxLength(answer, MaxTextLength, "La respuesta de Multiple Choice");
+            ValidateOptions(options, "Una pregunta de Multiple Choice");
 
             if (correctIndex is null && string.IsNullOrWhiteSpace(answer))
             {
@@ -263,6 +323,53 @@ public static class GuideJson
         }
 
         throw new DomainException($"La respuesta '{answer}' no figura entre las opciones de la pregunta.");
+    }
+
+    private static void AddBlock(List<GuideBlock> blocks, GuideBlock block)
+    {
+        if (blocks.Count >= MaxBlocksPerTopic)
+        {
+            throw new DomainException(
+                $"Un tema no puede tener más de {MaxBlocksPerTopic} bloques de contenido.");
+        }
+
+        blocks.Add(block);
+    }
+
+    private static void ValidateTextList(IReadOnlyList<string> values, int maxCount, string label)
+    {
+        if (values.Count > maxCount)
+        {
+            throw new DomainException($"{label} no puede tener más de {maxCount} elementos.");
+        }
+
+        if (values.Any(value => (value?.Length ?? 0) > MaxTextLength))
+        {
+            throw new DomainException(
+                $"{label} tiene un elemento que supera los {MaxTextLength} caracteres.");
+        }
+    }
+
+    private static void ValidateOptions(IReadOnlyList<string> options, string context)
+    {
+        if (options.Count > MaxOptions)
+        {
+            throw new DomainException($"{context} no puede tener más de {MaxOptions} opciones.");
+        }
+
+        if (options.Any(option => (option?.Length ?? 0) > MaxOptionLength))
+        {
+            throw new DomainException(
+                $"{context} tiene una opción que supera los {MaxOptionLength} caracteres.");
+        }
+    }
+
+    private static void ValidateMaxLength(string? value, int maxLength, string label)
+    {
+        if ((value?.Length ?? 0) > maxLength)
+        {
+            throw new DomainException($"{label} no puede superar los {maxLength} caracteres.");
+        }
     }
 
     private static GuideBlockType? MapBlockType(string? raw) => (raw ?? string.Empty).Trim().ToLowerInvariant() switch

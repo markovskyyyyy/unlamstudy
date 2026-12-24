@@ -13,8 +13,8 @@ public class NoteService : INoteService
     /// <summary>Puntos de reputación por una edición de apunte aprobada.</summary>
     public const int ReputationPointsPerApprovedEdit = 5;
 
-    /// <summary>Tope de aportes (apuntes nuevos + propuestas) por usuario en 24 horas.</summary>
-    public const int MaxContributionsPerDay = 20;
+    /// <summary>Tope de aportes (apuntes nuevos + propuestas + exámenes + guías + temarios) por usuario en 24 horas.</summary>
+    public const int MaxContributionsPerDay = ContributionQuotaService.MaxContributionsPerDay;
 
     private readonly IResourceRepository _resourceRepository;
     private readonly INoteEditProposalRepository _proposalRepository;
@@ -22,6 +22,7 @@ public class NoteService : INoteService
     private readonly IUserRepository _userRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly TimeProvider _timeProvider;
+    private readonly IContributionQuotaService _contributionQuotaService;
 
     public NoteService(
         IResourceRepository resourceRepository,
@@ -29,7 +30,8 @@ public class NoteService : INoteService
         ISubjectRepository subjectRepository,
         IUserRepository userRepository,
         IUnitOfWork unitOfWork,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        IContributionQuotaService contributionQuotaService)
     {
         _resourceRepository = resourceRepository ?? throw new ArgumentNullException(nameof(resourceRepository));
         _proposalRepository = proposalRepository ?? throw new ArgumentNullException(nameof(proposalRepository));
@@ -37,6 +39,8 @@ public class NoteService : INoteService
         _userRepository = userRepository ?? throw new ArgumentNullException(nameof(userRepository));
         _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _contributionQuotaService = contributionQuotaService
+            ?? throw new ArgumentNullException(nameof(contributionQuotaService));
     }
 
     public async Task<ResourceDto> CreateNoteAsync(
@@ -226,22 +230,7 @@ public class NoteService : INoteService
         Guid authorId,
         CancellationToken cancellationToken)
     {
-        if (authorId == Guid.Empty)
-        {
-            throw new DomainException("El aporte debe indicar su autor.");
-        }
-
-        var since = _timeProvider.GetUtcNow().UtcDateTime.AddHours(-24);
-        var notes = await _resourceRepository.CountCreatedSinceAsync(authorId, since, cancellationToken);
-        var proposals = await _proposalRepository.CountCreatedSinceAsync(authorId, since, cancellationToken);
-
-        if (notes + proposals >= MaxContributionsPerDay)
-        {
-            throw new RateLimitException(
-                $"Alcanzaste el límite de {MaxContributionsPerDay} aportes en 24 horas. " +
-                "Probá nuevamente más tarde.",
-                3600);
-        }
+        await _contributionQuotaService.EnsureCanContributeAsync(authorId, cancellationToken);
     }
 
     private async Task<NoteEditProposalDto> MapProposalAsync(

@@ -45,6 +45,12 @@ public class AuthChallenge
 
     public string? IpAddress { get; private set; }
 
+    /// <summary>
+    /// Token de concurrencia mapeado por Npgsql a la columna de sistema <c>xmin</c>.
+    /// Cambia en cada actualización de la fila y evita pisar intentos/consumos concurrentes.
+    /// </summary>
+    public uint RowVersion { get; private set; }
+
     // Constructor requerido por EF Core.
     private AuthChallenge()
     {

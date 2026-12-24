@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using UnlamStudy.Api.Configuration;
 using UnlamStudy.Api.Extensions;
 using UnlamStudy.Application.Abstractions.Services;
 using UnlamStudy.Application.Dtos.Exams;
@@ -24,9 +26,12 @@ public class ExamsController : ControllerBase
     /// <summary>Importa un examen desde su JSON (queda en estado Pending hasta su moderación).</summary>
     [HttpPost]
     [Authorize]
+    [EnableRateLimiting("contributions")]
+    [RequestSizeLimit(RequestSizeLimits.ExamOrGuideImport)]
     [ProducesResponseType(typeof(ExamSummaryDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<ExamSummaryDto>> Import(
         [FromBody] CreateExamDto request,
         CancellationToken cancellationToken)
@@ -69,9 +74,12 @@ public class ExamsController : ControllerBase
     /// <summary>Corrige un conjunto de respuestas y devuelve la nota (escala del examen).</summary>
     [HttpPost("grade")]
     [AllowAnonymous]
+    [EnableRateLimiting(ExamGradeRateLimiter.PolicyName)]
+    [RequestSizeLimit(RequestSizeLimits.ExamAnswers)]
     [ProducesResponseType(typeof(ExamGradeResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<ExamGradeResponseDto>> Grade(
         [FromBody] GradeExamRequestDto request,
         CancellationToken cancellationToken)
@@ -85,6 +93,7 @@ public class ExamsController : ControllerBase
     /// </summary>
     [HttpPost("{id:guid}/attempts")]
     [Authorize]
+    [RequestSizeLimit(RequestSizeLimits.ExamAnswers)]
     [ProducesResponseType(typeof(ExamAttemptResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]

@@ -7,7 +7,11 @@ public interface IResourceService
 {
     Task<ResourceDto> CreateResourceAsync(CreateResourceDto request, Guid uploadedById, CancellationToken cancellationToken = default);
 
-    Task<ResourceDto> ApproveResourceAsync(Guid resourceId, CancellationToken cancellationToken = default);
+    /// <summary>Aprueba un recurso; el revisor no puede ser su propio autor.</summary>
+    Task<ResourceDto> ApproveResourceAsync(
+        Guid resourceId,
+        Guid reviewerId,
+        CancellationToken cancellationToken = default);
 
     Task<ResourceDto> RejectResourceAsync(Guid resourceId, CancellationToken cancellationToken = default);
 

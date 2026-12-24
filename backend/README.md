@@ -58,6 +58,11 @@ Variables principales (en Render se cargan como *Environment Variables*):
 | `Database__MigrateOnStartup` | No | `true` para aplicar migraciones al arrancar en Render. |
 | `Seed__Moderator__Email` / `Seed__Moderator__Password` | No | Crea una cuenta moderadora inicial. **No promueve cuentas existentes.** |
 | `Seed__DemoContent` | No | Carga el contenido de demostración. Por defecto `true` en Development y `false` en Production. |
+| `ForwardedHeaders__KnownProxies` | Recomendada en prod | IPs de proxies confiables separadas por `,` o `;` (o índices `ForwardedHeaders__KnownProxies__0`, `__1`, ...). Reemplaza los proxies por defecto de ASP.NET Core. |
+| `ForwardedHeaders__KnownIPNetworks` | Recomendada en prod | Rangos CIDR confiables separados por `,` o `;` (o índices). No se admite prefijo `/0`. Reemplaza las redes por defecto. |
+| `Limits__MaxRequestBodyBytes` | No | Límite global de body; mínimo 64 KiB, por defecto 4 MiB. |
+
+En `Production`, si no se configura `ForwardedHeaders__KnownProxies` ni `ForwardedHeaders__KnownIPNetworks`, la API usa un fallback permisivo (confía en el proxy inmediato y registra un warning al arrancar) para no romper el login ni el rate limiting por IP en Render. Lo recomendable es configurar las IPs o rangos reales del proxy. En todos los casos se mantiene `ForwardLimit = 1` y solo se procesan `X-Forwarded-For` y `X-Forwarded-Proto`.
 
 Para generar secretos:
 
@@ -174,7 +179,7 @@ protegidas por cookie, los métodos `POST`, `PUT`, `PATCH` y `DELETE` requieren 
 dotnet test
 ```
 
-Estado actual: **412 tests** (Domain 212 · Application 131 · Api 69), todos pasando.
+Estado actual: **566 tests** (Domain 257 · Application 196 · Api 113), todos pasando.
 
 ## Autenticación
 
@@ -261,8 +266,7 @@ Reglas:
   reales se rechazan y un moderador **no puede aprobar su propia propuesta**.
 - La propuesta guarda la `BaseVersion` del apunte. Si el apunte cambió antes de aprobarla, la API
   responde **409 Conflict** para evitar pisar ediciones; `Version` es un token de concurrencia.
-- Límites de abuso: **5 aportes cada 15 minutos** por usuario (política `contributions`) y
-  **20 aportes en 24 horas** (apuntes + propuestas) validados en `NoteService`.
+- Los límites de abuso se detallan en [Límites de abuso y tamaño de entrada](#límites-de-abuso-y-tamaño-de-entrada).
 - `GET /api/resources/{id}` solo devuelve apuntes aprobados; las propuestas y los apuntes
   pendientes quedan reservados a la moderación. Migración: `AddCollaborativeNotes`.
 
@@ -288,7 +292,9 @@ Reglas:
   - `unlam_ingles`: bandas `96-100→10 · 86-95→9 · 76-85→8 · 70-75→7 · 66-69→6 · 56-65→5 · 50-55→4 · 0-49→2`.
   - Cualquier otra escala con bandas personalizadas.
 - El endpoint de corrección acepta respuestas de **varios exámenes a la vez** (habilita la
-  práctica mixta).
+  práctica mixta). Solo corrige exámenes aprobados y acepta hasta 200 respuestas por solicitud.
+- Los topes del JSON de examen (secciones, ítems, textos, opciones, pasos y escala) están
+  detallados en [Límites de abuso y tamaño de entrada](#límites-de-abuso-y-tamaño-de-entrada).
 
 ### Guías de estudio
 
@@ -323,10 +329,36 @@ Reglas:
 - El perfil incluye `approvedSubjectCount`, `averageSubjectGrade` y `approvedSubjects` (nombre,
   código, año, nota opcional y fecha de aprobación) para listar y editar notas sin desaprobar.
 
+## Límites de abuso y tamaño de entrada
+
+- **Autenticación (`auth`)**: 20 solicitudes por minuto por IP en los endpoints de auth. Los
+  envíos OTP tienen además cuota por email/IP (3 envíos cada 15 minutos, 10 por día y 10 por
+  minuto por IP, con cooldown de 60 segundos). El chequeo y registro del envío son atómicos en
+  PostgreSQL y los intentos/consumo de `AuthChallenge` usan `RowVersion` para evitar carreras.
+- **Aportes (`contributions`)**: 5 solicitudes cada 15 minutos por usuario (o IP como respaldo)
+  en `POST /api/resources`, `POST /api/resources/notes`, `POST /api/resources/{id}/proposals`,
+  `POST /api/exams`, `POST /api/guides` y `POST /api/subjects/{subjectId}/unit-proposals`.
+- **Corrección anónima (`exam-grade`)**: `POST /api/exams/grade` permite 30 solicitudes por
+  minuto por IP y como máximo 2 solicitudes concurrentes por IP, sin cola.
+- **Cuota diaria compartida**: 20 aportes cada 24 horas por usuario entre recursos, apuntes,
+  propuestas de edición, exámenes, guías y propuestas de unidades, validada contra la base de
+  datos (`ContributionQuotaService`). Todas las respuestas `429` incluyen `Retry-After`, que CORS
+  expone al frontend.
+- **Tamaño de body por endpoint**: recurso 64 KiB; apunte o propuesta de edición 256 KiB;
+  importación/edición de examen o guía 2 MiB; corrección o intento de examen 512 KiB; propuesta
+  de unidades 128 KiB. El límite global es `Limits__MaxRequestBodyBytes` (4 MiB por defecto).
+- **Topes de dominio de `ExamJson`**: 1.000.000 caracteres de JSON, título 200, descripción
+  1000, 50 secciones, 200 ítems por sección y 500 en total, 100 pasos por resolución, 200 turnos
+  de diálogo, 50 bandas de escala, 20 opciones, textos de 20.000 y pasajes de 50.000 caracteres.
+- **Topes de dominio de `GuideJson`**: 1.000.000 caracteres de JSON, título 200, descripción
+  1000, 50 temas, 200 bloques por tema, 100 elementos por lista, 100 preguntas Verdadero/Falso
+  y 100 Multiple Choice por tema, 20 opciones de hasta 1000 caracteres y textos de 20.000.
+
 ## Despliegue en Render
 
 La API incluye un `Dockerfile` en `backend/` y escucha en el puerto que Render inyecta
-(`PORT`) o en `8080` dentro del contenedor.
+(`PORT`) o en `8080` dentro del contenedor. Las imágenes de `mcr.microsoft.com/dotnet` están
+fijadas a un tag de parche y su digest: al actualizar .NET hay que cambiar ambos.
 
 1. Crear un **Web Service** en Render con:
    - Root Directory: `backend`
@@ -343,7 +375,10 @@ La API incluye un `Dockerfile` en `backend/` y escucha en el puerto que Render i
    `Email__Smtp__EnableSsl=true`, `Cors__AllowedOrigins=https://<tu-proyecto>.vercel.app`,
    `Auth__Cookie__Secure=true` y `Auth__Cookie__SameSite=None`.
    `Cors__AllowedOrigins` también acepta varias URLs separadas por coma o los índices
-   `Cors__AllowedOrigins__0`, `Cors__AllowedOrigins__1`, etc.
+   `Cors__AllowedOrigins__0`, `Cors__AllowedOrigins__1`, etc. Configurá además
+   `ForwardedHeaders__KnownProxies` o `ForwardedHeaders__KnownIPNetworks` con las IPs/CIDR de los
+   proxies confiables (por ejemplo, los de Render o un proxy propio), separados por coma/`;` o
+   indexados (`ForwardedHeaders__KnownProxies__0`, `__1`, ...).
 4. Para aplicar la migración en el primer deploy, agregar `Database__MigrateOnStartup=true`.
    Luego se puede dejar en `false`.
 5. Para crear el primer moderador se pueden usar `Seed__Moderator__Email`,
@@ -372,8 +407,11 @@ La API incluye un `Dockerfile` en `backend/` y escucha en el puerto que Render i
 - Usar HTTPS en frontend y API. La cookie de producción debe ser `Secure=true` y
   `SameSite=None` si los dominios son distintos. La API rechaza `Email:Provider=Logging`,
   `Auth:Cookie:Secure=false`, CORS vacío, con comodines o sin HTTPS en `Production`.
-- El límite global de body (`Limits__MaxRequestBodyBytes`) y los rate limits de autenticación y
-  aportes están activos también en producción.
+- El límite global de body (`Limits__MaxRequestBodyBytes`), los límites por endpoint, las
+  políticas de rate limiting y la cuota diaria de aportes están activos también en producción.
+- Configurá `ForwardedHeaders__KnownProxies` o `ForwardedHeaders__KnownIPNetworks` con los proxies
+  reales de Render para no depender del fallback permisivo; verificá también que los topes de
+  dominio de exámenes y guías sigan siendo compatibles con el contenido publicado.
 - Si el navegador bloquea cookies de terceros (Safari/iOS), publicar el frontend con un
   rewrite de Vercel hacia Render para que la API quede bajo el mismo origen.
 
@@ -382,7 +420,7 @@ La API incluye un `Dockerfile` en `backend/` y escucha en el puerto que Render i
 Cada capa se desarrolló en ciclos **Red → Green → Refactor**:
 
 ```bash
-dotnet test UnlamStudy.Domain.Tests        # 212 tests
-dotnet test UnlamStudy.Application.Tests   # 131 tests
-dotnet test UnlamStudy.Api.Tests           # 69 tests
+dotnet test UnlamStudy.Domain.Tests        # 257 tests
+dotnet test UnlamStudy.Application.Tests   # 196 tests
+dotnet test UnlamStudy.Api.Tests           # 113 tests
 ```

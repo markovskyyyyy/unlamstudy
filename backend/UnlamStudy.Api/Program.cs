@@ -27,6 +27,7 @@ using UnlamStudy.Application.Seed;
 using UnlamStudy.Application.Settings;
 using UnlamStudy.Domain.Entities;
 using UnlamStudy.Domain.Enums;
+using UnlamStudy.Domain.Exams;
 using UnlamStudy.Domain.Guides;
 using UnlamStudy.Infrastructure;
 using UnlamStudy.Infrastructure.Persistence;
@@ -70,13 +71,14 @@ builder.Services.AddScoped<ITraceContext, HttpContextTraceContext>();
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration, builder.Environment.IsDevelopment());
 
-// Respeta el esquema original (https) y la IP real cuando la API corre detrás del proxy de Render.
-builder.Services.Configure<ForwardedHeadersOptions>(options =>
-{
-    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownIPNetworks.Clear();
-    options.KnownProxies.Clear();
-});
+// Respeta el esquema original (https) y la IP real cuando la API corre detrás de un proxy.
+// Los proxies/CIDR confiables se configuran con ForwardedHeaders__KnownProxies y
+// ForwardedHeaders__KnownIPNetworks (separados por coma/punto y coma o indexados).
+// En producción sin configuración se conserva un fallback permisivo documentado para Render.
+var forwardedHeadersSetup = ForwardedHeadersConfiguration.Read(
+    builder.Configuration,
+    builder.Environment.IsDevelopment());
+builder.Services.Configure<ForwardedHeadersOptions>(forwardedHeadersSetup.ApplyTo);
 
 var authCookieSettings = builder.Configuration
     .GetSection(AuthCookieSettings.SectionName)
@@ -196,7 +198,7 @@ builder.Services.AddRateLimiter(options =>
             }));
 
     // Aportes colaborativos: 5 apuntes/propuestas por usuario cada 15 minutos.
-    // El tope diario adicional se valida en NoteService contra la base de datos.
+    // El tope diario compartido se valida en ContributionQuotaService contra la base de datos.
     options.AddPolicy("contributions", httpContext =>
         RateLimitPartition.GetFixedWindowLimiter(
             partitionKey: httpContext.User.FindFirst(JwtTokenGenerator.UserIdClaim)?.Value
@@ -209,6 +211,9 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0,
                 AutoReplenishment = true
             }));
+
+    // Corrección anónima de exámenes: ventana fija + concurrencia acotada por IP.
+    options.AddPolicy(ExamGradeRateLimiter.PolicyName, ExamGradeRateLimiter.CreatePartition);
 });
 
 // Health checks: /health (API + base de datos) y /health/live (liveness).
@@ -258,6 +263,21 @@ app.Logger.LogInformation(
     app.Configuration["Email:Provider"],
     string.Join(", ", allowedOrigins),
     app.Configuration.GetValue<bool>("Database:MigrateOnStartup"));
+
+if (forwardedHeadersSetup.UsedPermissiveFallback)
+{
+    app.Logger.LogWarning(
+        "ForwardedHeaders sin proxies configurados en producción: se mantiene el fallback permisivo " +
+        "(confiar en el proxy inmediato) para no romper login/rate limiting en Render. " +
+        "Configurá ForwardedHeaders__KnownProxies o ForwardedHeaders__KnownIPNetworks.");
+}
+else if (forwardedHeadersSetup.ExplicitlyConfigured)
+{
+    app.Logger.LogInformation(
+        "ForwardedHeaders configurado con {KnownProxies} proxy(s) y {KnownIPNetworks} red(es) confiable(s).",
+        forwardedHeadersSetup.KnownProxies.Count,
+        forwardedHeadersSetup.KnownIPNetworks.Count);
+}
 
 // En Render se puede activar la aplicación automática de migraciones con
 // Database__MigrateOnStartup=true. En local se recomienda usar dotnet ef.
@@ -495,12 +515,38 @@ static async Task SeedEnglishExamsAsync(IServiceProvider services, string? moder
     var seeded = 0;
     foreach (var json in EnglishMidTermExams.JsonDocuments)
     {
-        var exam = await examService.ImportAsync(new CreateExamDto(subject.Id, json), moderator.Id);
-        await examService.ApproveAsync(exam.Id);
+        await AddApprovedSeedExamAsync(services, subject.Id, moderator.Id, json);
         seeded++;
     }
 
     logger.LogInformation("Exámenes de ejemplo cargados para {Subject}: {Count}", subject.Name, seeded);
+}
+
+static async Task<Exam> AddApprovedSeedExamAsync(
+    IServiceProvider services,
+    Guid subjectId,
+    Guid uploaderId,
+    string json)
+{
+    var imported = ExamJson.Parse(json);
+    var title = string.IsNullOrWhiteSpace(imported.Title) ? "Examen sin título" : imported.Title;
+    var exam = new Exam(
+        Guid.NewGuid(),
+        subjectId,
+        title,
+        imported.Description,
+        imported.Type,
+        imported.Model,
+        uploaderId,
+        imported.Document);
+    exam.Approve();
+
+    var repository = services.GetRequiredService<IExamRepository>();
+    var unitOfWork = services.GetRequiredService<IUnitOfWork>();
+    await repository.AddAsync(exam);
+    await unitOfWork.SaveChangesAsync();
+
+    return exam;
 }
 
 static async Task SeedIntroProjectsGuideAsync(IServiceProvider services, string? moderatorEmail, ILogger logger)
@@ -644,8 +690,7 @@ static async Task SeedRecentMidtermsExamsAsync(IServiceProvider services, string
 
     foreach (var index in missingIndexes)
     {
-        var exam = await examService.ImportAsync(new CreateExamDto(subject.Id, documents[index]), moderator.Id);
-        await examService.ApproveAsync(exam.Id);
+        await AddApprovedSeedExamAsync(services, subject.Id, moderator.Id, documents[index]);
     }
 
     logger.LogInformation(
@@ -683,10 +728,11 @@ static async Task SeedAlgebraFirstPartialAsync(IServiceProvider services, string
         return;
     }
 
-    var exam = await examService.ImportAsync(
-        new CreateExamDto(subject.Id, AlgebraFirstPartial.JsonDocument),
-        moderator.Id);
-    await examService.ApproveAsync(exam.Id);
+    var exam = await AddApprovedSeedExamAsync(
+        services,
+        subject.Id,
+        moderator.Id,
+        AlgebraFirstPartial.JsonDocument);
 
     logger.LogInformation(
         "Práctica de desarrollo de Álgebra cargada para {Subject}: {Title}",

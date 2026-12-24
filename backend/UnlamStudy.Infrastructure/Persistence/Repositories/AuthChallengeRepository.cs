@@ -20,6 +20,49 @@ public class AuthChallengeRepository : IAuthChallengeRepository
     public Task<AuthChallenge?> GetByIdAsync(string id, CancellationToken cancellationToken = default) =>
         _context.AuthChallenges.FirstOrDefaultAsync(challenge => challenge.Id == id, cancellationToken);
 
+    public async Task<AuthChallenge?> GetByIdForUpdateAsync(
+        string id,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTransaction();
+
+        return await _context.AuthChallenges
+            .FromSqlInterpolated(
+                $"SELECT * FROM \"AuthChallenges\" WHERE \"Id\" = {id} FOR UPDATE")
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task LockOtpQuotaAsync(
+        string email,
+        string? ipAddress,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTransaction();
+
+        // Un orden determinístico evita interbloqueos entre solicitudes concurrentes.
+        var keys = new List<string> { $"otp-email:{email.Trim().ToLowerInvariant()}" };
+        if (!string.IsNullOrWhiteSpace(ipAddress))
+        {
+            keys.Add($"otp-ip:{ipAddress.Trim()}");
+        }
+
+        foreach (var key in keys.Distinct(StringComparer.Ordinal).OrderBy(value => value, StringComparer.Ordinal))
+        {
+            await _context.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))",
+                cancellationToken);
+        }
+    }
+
+    private void EnsureTransaction()
+    {
+        if (_context.Database.CurrentTransaction is null)
+        {
+            throw new InvalidOperationException(
+                "La operación requiere una transacción activa de la unidad de trabajo.");
+        }
+    }
+
     public async Task AddRequestLogAsync(OtpRequestLog log, CancellationToken cancellationToken = default) =>
         await _context.OtpRequestLogs.AddAsync(log, cancellationToken);
 

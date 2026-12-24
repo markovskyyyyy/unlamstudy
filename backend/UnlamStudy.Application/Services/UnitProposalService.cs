@@ -19,6 +19,7 @@ public class UnitProposalService : IUnitProposalService
     private readonly IUserRepository _userRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly TimeProvider _timeProvider;
+    private readonly IContributionQuotaService _contributionQuotaService;
 
     public UnitProposalService(
         IUnitProposalRepository proposalRepository,
@@ -26,7 +27,8 @@ public class UnitProposalService : IUnitProposalService
         IResourceRepository resourceRepository,
         IUserRepository userRepository,
         IUnitOfWork unitOfWork,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        IContributionQuotaService contributionQuotaService)
     {
         _proposalRepository = proposalRepository ?? throw new ArgumentNullException(nameof(proposalRepository));
         _subjectRepository = subjectRepository ?? throw new ArgumentNullException(nameof(subjectRepository));
@@ -34,6 +36,8 @@ public class UnitProposalService : IUnitProposalService
         _userRepository = userRepository ?? throw new ArgumentNullException(nameof(userRepository));
         _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _contributionQuotaService = contributionQuotaService
+            ?? throw new ArgumentNullException(nameof(contributionQuotaService));
     }
 
     public async Task<UnitProposalDto> CreateAsync(
@@ -65,6 +69,8 @@ public class UnitProposalService : IUnitProposalService
             BuildItems(request, subject),
             request.ChangeSummary,
             _timeProvider.GetUtcNow().UtcDateTime);
+
+        await _contributionQuotaService.EnsureCanContributeAsync(authorId, cancellationToken);
 
         await _proposalRepository.AddAsync(proposal, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);

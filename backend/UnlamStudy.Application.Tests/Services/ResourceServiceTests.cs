@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Moq;
 using UnlamStudy.Application.Abstractions.Persistence;
+using UnlamStudy.Application.Abstractions.Services;
 using UnlamStudy.Application.Dtos.Resources;
 using UnlamStudy.Application.Services;
 using UnlamStudy.Domain.Entities;
@@ -15,9 +16,22 @@ public class ResourceServiceTests
     private readonly Mock<ISubjectRepository> _subjects = new();
     private readonly Mock<IUserRepository> _users = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
+    private readonly Mock<IContributionQuotaService> _contributionQuota = new();
+
+    public ResourceServiceTests()
+    {
+        _contributionQuota
+            .Setup(q => q.EnsureCanContributeAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+    }
 
     private ResourceService CreateSut() =>
-        new(_resources.Object, _subjects.Object, _users.Object, _unitOfWork.Object);
+        new(
+            _resources.Object,
+            _subjects.Object,
+            _users.Object,
+            _unitOfWork.Object,
+            _contributionQuota.Object);
 
     private static Resource BuildResource(Guid unitId, Guid uploaderId) =>
         new(Guid.NewGuid(), unitId, "Resumen", "https://drive.google.com/x", ResourceType.Drive, uploaderId);
@@ -50,6 +64,28 @@ public class ResourceServiceTests
             r => r.AddAsync(It.Is<Resource>(x => x.Status == ResourceStatus.Pending), It.IsAny<CancellationToken>()),
             Times.Once);
         _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task CreateResourceAsync_WhenContributionQuotaReached_ShouldThrowRateLimitAndNotPersist()
+    {
+        var unitId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        SetupUnit(unitId);
+        _resources.Setup(r => r.GetByUnitAsync(unitId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Resource>());
+        _contributionQuota
+            .Setup(q => q.EnsureCanContributeAsync(userId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RateLimitException("Límite alcanzado.", 3600));
+        var sut = CreateSut();
+
+        var act = async () => await sut.CreateResourceAsync(
+            new CreateResourceDto(unitId, "Apunte", "https://drive.google.com/abc", ResourceType.Summary),
+            userId);
+
+        await act.Should().ThrowAsync<RateLimitException>();
+        _resources.Verify(r => r.AddAsync(It.IsAny<Resource>(), It.IsAny<CancellationToken>()), Times.Never);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -93,13 +129,30 @@ public class ResourceServiceTests
         _resources.Setup(r => r.GetByIdAsync(resource.Id, It.IsAny<CancellationToken>())).ReturnsAsync(resource);
         _users.Setup(r => r.GetByIdAsync(resource.UploadedById, It.IsAny<CancellationToken>())).ReturnsAsync(uploader);
 
+        var reviewerId = Guid.NewGuid();
         var sut = CreateSut();
 
-        var result = await sut.ApproveResourceAsync(resource.Id);
+        var result = await sut.ApproveResourceAsync(resource.Id, reviewerId);
 
         result.Status.Should().Be(ResourceStatus.Approved);
         uploader.ReputationPoints.Should().Be(ResourceService.ReputationPointsPerApprovedResource);
         _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ApproveResourceAsync_WhenReviewerIsUploader_ShouldThrowAndNotSave()
+    {
+        var resource = BuildResource(Guid.NewGuid(), Guid.NewGuid());
+        _resources.Setup(r => r.GetByIdAsync(resource.Id, It.IsAny<CancellationToken>())).ReturnsAsync(resource);
+
+        var sut = CreateSut();
+
+        var act = async () => await sut.ApproveResourceAsync(resource.Id, resource.UploadedById);
+
+        await act.Should().ThrowAsync<DomainException>().WithMessage("*propio*");
+        resource.Status.Should().Be(ResourceStatus.Pending);
+        _users.Verify(u => u.GetByIdAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -111,7 +164,7 @@ public class ResourceServiceTests
 
         var sut = CreateSut();
 
-        var act = async () => await sut.ApproveResourceAsync(resource.Id);
+        var act = async () => await sut.ApproveResourceAsync(resource.Id, Guid.NewGuid());
 
         await act.Should().ThrowAsync<DomainException>();
         _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
@@ -125,7 +178,7 @@ public class ResourceServiceTests
 
         var sut = CreateSut();
 
-        var act = async () => await sut.ApproveResourceAsync(Guid.NewGuid());
+        var act = async () => await sut.ApproveResourceAsync(Guid.NewGuid(), Guid.NewGuid());
 
         await act.Should().ThrowAsync<KeyNotFoundException>();
     }

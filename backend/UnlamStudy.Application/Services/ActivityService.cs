@@ -43,6 +43,8 @@ public class ActivityService : IActivityService
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        ExamService.ValidateAnswerBatch(request.Answers);
+
         var exam = await _examRepository.GetByIdAsync(examId, cancellationToken)
             ?? throw new KeyNotFoundException("No se encontró el examen solicitado.");
 

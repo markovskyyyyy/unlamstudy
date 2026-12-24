@@ -101,17 +101,21 @@ public class ModerationControllerTests
     [Fact]
     public async Task Approve_ShouldReturnOkWithApprovedResource()
     {
+        var reviewerId = Guid.NewGuid();
         var resourceId = Guid.NewGuid();
         var approved = BuildResource(ResourceStatus.Approved);
         _resourceService
-            .Setup(service => service.ApproveResourceAsync(resourceId, It.IsAny<CancellationToken>()))
+            .Setup(service => service.ApproveResourceAsync(resourceId, reviewerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(approved);
-        var controller = CreateSut();
+        var controller = CreateSut(reviewerId);
 
         var result = await controller.Approve(resourceId, CancellationToken.None);
 
         var ok = result.Result.Should().BeOfType<OkObjectResult>().Subject;
         ok.Value.Should().Be(approved);
+        _resourceService.Verify(
+            service => service.ApproveResourceAsync(resourceId, reviewerId, It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [Fact]
@@ -146,13 +150,16 @@ public class ModerationControllerTests
         var examId = Guid.NewGuid();
         var approved = BuildExam(ExamStatus.Approved);
         _examService
-            .Setup(service => service.ApproveAsync(examId, It.IsAny<CancellationToken>()))
+            .Setup(service => service.ApproveAsync(examId, reviewerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(approved);
         var logger = new CapturingLogger<ModerationController>();
         var controller = CreateSut(reviewerId, logger, "trace-mod-approve", nameof(UserRole.Admin));
 
         await controller.ApproveExam(examId, CancellationToken.None);
 
+        _examService.Verify(
+            service => service.ApproveAsync(examId, reviewerId, It.IsAny<CancellationToken>()),
+            Times.Once);
         var entry = logger.Entries.Should().ContainSingle().Subject;
         entry.Level.Should().Be(LogLevel.Information);
         entry.Message.Should().Contain("aprobar");
@@ -295,12 +302,13 @@ public class ModerationControllerTests
     [Fact]
     public async Task ApproveExam_ShouldReturnOk()
     {
+        var reviewerId = Guid.NewGuid();
         var examId = Guid.NewGuid();
         var approved = BuildExam(ExamStatus.Approved);
         _examService
-            .Setup(service => service.ApproveAsync(examId, It.IsAny<CancellationToken>()))
+            .Setup(service => service.ApproveAsync(examId, reviewerId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(approved);
-        var controller = CreateSut();
+        var controller = CreateSut(reviewerId);
 
         var result = await controller.ApproveExam(examId, CancellationToken.None);
 

@@ -80,6 +80,7 @@ public static class DependencyInjection
         services.AddScoped<IUserSubjectRepository, UserSubjectRepository>();
         services.AddScoped<IExamAttemptRepository, ExamAttemptRepository>();
         services.AddScoped<IGuideCompletionRepository, GuideCompletionRepository>();
+        services.AddScoped<IContributionQuotaRepository, ContributionQuotaRepository>();
         services.AddScoped<IAuthChallengeRepository, AuthChallengeRepository>();
 
         services.AddSingleton<IPasswordHasher, BcryptPasswordHasher>();

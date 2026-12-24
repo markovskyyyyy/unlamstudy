@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Moq;
 using UnlamStudy.Application.Abstractions.Persistence;
+using UnlamStudy.Application.Abstractions.Services;
 using UnlamStudy.Application.Dtos.Resources;
 using UnlamStudy.Application.Services;
 using UnlamStudy.Domain.Entities;
@@ -23,7 +24,15 @@ public class NoteServiceTests
     private readonly Mock<ISubjectRepository> _subjects = new();
     private readonly Mock<IUserRepository> _users = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
+    private readonly Mock<IContributionQuotaService> _contributionQuota = new();
     private readonly FixedTimeProvider _timeProvider = new(Now);
+
+    public NoteServiceTests()
+    {
+        _contributionQuota
+            .Setup(q => q.EnsureCanContributeAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+    }
 
     private NoteService CreateSut() =>
         new(
@@ -32,7 +41,8 @@ public class NoteServiceTests
             _subjects.Object,
             _users.Object,
             _unitOfWork.Object,
-            _timeProvider);
+            _timeProvider,
+            _contributionQuota.Object);
 
     private static Resource CreateApprovedNote(string content = ValidContent)
     {
@@ -109,8 +119,9 @@ public class NoteServiceTests
     {
         _subjects.Setup(s => s.GetUnitAsync(UnitId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new Unit(UnitId, SubjectId, 1, "Unidad 1"));
-        _resources.Setup(r => r.CountCreatedSinceAsync(AuthorId, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(NoteService.MaxContributionsPerDay);
+        _contributionQuota
+            .Setup(q => q.EnsureCanContributeAsync(AuthorId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RateLimitException("Límite alcanzado.", 3600));
         var sut = CreateSut();
 
         var act = async () => await sut.CreateNoteAsync(
@@ -119,6 +130,27 @@ public class NoteServiceTests
 
         await act.Should().ThrowAsync<RateLimitException>();
         _resources.Verify(r => r.AddAsync(It.IsAny<Resource>(), It.IsAny<CancellationToken>()), Times.Never);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task CreateEditProposalAsync_WhenDailyLimitReached_ShouldThrowRateLimit()
+    {
+        var note = CreateApprovedNote();
+        _resources.Setup(r => r.GetByIdAsync(note.Id, It.IsAny<CancellationToken>())).ReturnsAsync(note);
+        _contributionQuota
+            .Setup(q => q.EnsureCanContributeAsync(AuthorId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RateLimitException("Límite alcanzado.", 3600));
+        var sut = CreateSut();
+
+        var act = async () => await sut.CreateEditProposalAsync(
+            note.Id,
+            new CreateNoteEditProposalDto("Apunte actualizado", ValidContent, null),
+            AuthorId);
+
+        await act.Should().ThrowAsync<RateLimitException>();
+        _proposals.Verify(p => p.AddAsync(It.IsAny<NoteEditProposal>(), It.IsAny<CancellationToken>()), Times.Never);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

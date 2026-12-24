@@ -110,49 +110,75 @@ public class AuthService : IAuthService
             TraceId);
 
         var now = UtcNow;
-        var challenge = await GetActiveChallengeAsync(
-            request.ChallengeId,
-            AuthChallengePurpose.Registration,
-            now,
-            cancellationToken);
-        var maskedEmail = LogSanitizer.MaskEmail(challenge.Email);
+        AuthTokenResultDto? tokenResult = null;
+        DomainException? failure = null;
+        string? maskedEmail = null;
+        Guid? createdUserId = null;
 
-        await VerifyCodeAsync(challenge, request.Code, now, cancellationToken);
-
-        var existing = await _userRepository.GetByEmailAsync(challenge.Email, cancellationToken);
-        challenge.Consume(now);
-
-        if (existing is not null)
+        try
         {
-            // Se consume el código antes de informar el conflicto: el correo ya fue
-            // demostrado y no se permite reutilizar el mismo código.
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-            _logger.LogWarning(
-                "Verificación de registro rechazada: el email ya tiene una cuenta. TraceId={TraceId} Email={Email}",
-                TraceId,
-                maskedEmail);
-            throw new DomainException("Ese email ya tiene una cuenta. Iniciá sesión.");
+            await _unitOfWork.ExecuteInTransactionAsync(async transactionToken =>
+            {
+                var challenge = await GetActiveChallengeAsync(
+                    request.ChallengeId,
+                    AuthChallengePurpose.Registration,
+                    now,
+                    transactionToken);
+                maskedEmail = LogSanitizer.MaskEmail(challenge.Email);
+
+                var codeError = VerifyCode(challenge, request.Code, now);
+                if (codeError is not null)
+                {
+                    failure = codeError;
+                    return;
+                }
+
+                var existing = await _userRepository.GetByEmailAsync(challenge.Email, transactionToken);
+                challenge.Consume(now);
+
+                if (existing is not null)
+                {
+                    // Se consume el código antes de informar el conflicto: el correo ya fue
+                    // demostrado y no se permite reutilizar el mismo código.
+                    _logger.LogWarning(
+                        "Verificación de registro rechazada: el email ya tiene una cuenta. TraceId={TraceId} Email={Email}",
+                        TraceId,
+                        maskedEmail);
+                    failure = new DomainException("Ese email ya tiene una cuenta. Iniciá sesión.");
+                    return;
+                }
+
+                var user = new User(
+                    Guid.NewGuid(),
+                    challenge.Email,
+                    challenge.PasswordHash!,
+                    challenge.FullName!,
+                    UserRole.Student,
+                    now,
+                    now);
+
+                await _userRepository.AddAsync(user, transactionToken);
+                tokenResult = BuildTokenResult(user);
+                createdUserId = user.Id;
+            }, cancellationToken);
+        }
+        catch (ConflictException)
+        {
+            throw new DomainException("El código es inválido o expiró. Pedí uno nuevo.");
         }
 
-        var user = new User(
-            Guid.NewGuid(),
-            challenge.Email,
-            challenge.PasswordHash!,
-            challenge.FullName!,
-            UserRole.Student,
-            now,
-            now);
-
-        await _userRepository.AddAsync(user, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        if (failure is not null)
+        {
+            throw failure;
+        }
 
         _logger.LogInformation(
             "Registro verificado y cuenta creada. TraceId={TraceId} Email={Email} UserId={UserId}",
             TraceId,
             maskedEmail,
-            user.Id);
+            createdUserId);
 
-        return BuildTokenResult(user);
+        return tokenResult!;
     }
 
     public async Task<LoginResultDto> LoginAsync(
@@ -256,47 +282,75 @@ public class AuthService : IAuthService
             TraceId);
 
         var now = UtcNow;
-        var challenge = await GetActiveChallengeAsync(
-            request.ChallengeId,
-            AuthChallengePurpose.Login,
-            now,
-            cancellationToken);
-        var maskedEmail = LogSanitizer.MaskEmail(challenge.Email);
+        AuthTokenResultDto? tokenResult = null;
+        DomainException? failure = null;
+        string? maskedEmail = null;
+        Guid? verifiedUserId = null;
 
-        await VerifyCodeAsync(challenge, request.Code, now, cancellationToken);
-
-        if (challenge.UserId is null)
+        try
         {
-            _logger.LogWarning(
-                "Verificación de inicio de sesión rechazada: desafío sin usuario asociado. TraceId={TraceId} Email={Email}",
-                TraceId,
-                maskedEmail);
+            await _unitOfWork.ExecuteInTransactionAsync(async transactionToken =>
+            {
+                var challenge = await GetActiveChallengeAsync(
+                    request.ChallengeId,
+                    AuthChallengePurpose.Login,
+                    now,
+                    transactionToken);
+                maskedEmail = LogSanitizer.MaskEmail(challenge.Email);
+
+                var codeError = VerifyCode(challenge, request.Code, now);
+                if (codeError is not null)
+                {
+                    failure = codeError;
+                    return;
+                }
+
+                if (challenge.UserId is null)
+                {
+                    _logger.LogWarning(
+                        "Verificación de inicio de sesión rechazada: desafío sin usuario asociado. TraceId={TraceId} Email={Email}",
+                        TraceId,
+                        maskedEmail);
+                    failure = new DomainException("El código es inválido o expiró. Pedí uno nuevo.");
+                    return;
+                }
+
+                var user = await _userRepository.GetByIdAsync(challenge.UserId.Value, transactionToken);
+                if (user is null)
+                {
+                    _logger.LogWarning(
+                        "Verificación de inicio de sesión rechazada: usuario inexistente. TraceId={TraceId} Email={Email} UserId={UserId}",
+                        TraceId,
+                        maskedEmail,
+                        challenge.UserId.Value);
+                    failure = new DomainException("El código es inválido o expiró. Pedí uno nuevo.");
+                    return;
+                }
+
+                user.MarkEmailVerified(now);
+                _userRepository.Update(user);
+                challenge.Consume(now);
+                tokenResult = BuildTokenResult(user);
+                verifiedUserId = user.Id;
+            }, cancellationToken);
+        }
+        catch (ConflictException)
+        {
             throw new DomainException("El código es inválido o expiró. Pedí uno nuevo.");
         }
 
-        var user = await _userRepository.GetByIdAsync(challenge.UserId.Value, cancellationToken);
-        if (user is null)
+        if (failure is not null)
         {
-            _logger.LogWarning(
-                "Verificación de inicio de sesión rechazada: usuario inexistente. TraceId={TraceId} Email={Email} UserId={UserId}",
-                TraceId,
-                maskedEmail,
-                challenge.UserId.Value);
-            throw new DomainException("El código es inválido o expiró. Pedí uno nuevo.");
+            throw failure;
         }
-
-        user.MarkEmailVerified(now);
-        _userRepository.Update(user);
-        challenge.Consume(now);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
             "Inicio de sesión verificado y sesión emitida. TraceId={TraceId} Email={Email} UserId={UserId}",
             TraceId,
             maskedEmail,
-            user.Id);
+            verifiedUserId);
 
-        return BuildTokenResult(user);
+        return tokenResult!;
     }
 
     public async Task<AuthChallengeResponseDto> ResendAsync(
@@ -319,63 +373,89 @@ public class AuthService : IAuthService
         }
 
         var now = UtcNow;
-        var challenge = await _challengeRepository.GetByIdAsync(request.ChallengeId.Trim(), cancellationToken);
-        if (challenge is null || challenge.IsConsumed)
+        AuthChallenge? updatedChallenge = null;
+        string? codeToSend = null;
+        DomainException? failure = null;
+
+        try
         {
-            _logger.LogWarning(
-                "Reenvío de OTP rechazado: desafío inexistente o consumido. TraceId={TraceId}",
-                TraceId);
-            throw new DomainException("El código es inválido o expiró. Iniciá el proceso nuevamente.");
+            await _unitOfWork.ExecuteInTransactionAsync(async transactionToken =>
+            {
+                var challenge = await _challengeRepository.GetByIdForUpdateAsync(
+                    request.ChallengeId.Trim(),
+                    transactionToken);
+                if (challenge is null || challenge.IsConsumed)
+                {
+                    _logger.LogWarning(
+                        "Reenvío de OTP rechazado: desafío inexistente o consumido. TraceId={TraceId}",
+                        TraceId);
+                    failure = new DomainException(
+                        "El código es inválido o expiró. Iniciá el proceso nuevamente.");
+                    return;
+                }
+
+                var maskedEmail = LogSanitizer.MaskEmail(challenge.Email);
+                var elapsed = now - challenge.LastSentAt;
+                if (elapsed < TimeSpan.FromSeconds(_otpSettings.ResendCooldownSeconds))
+                {
+                    var remaining = Math.Max(
+                        1,
+                        (int)Math.Ceiling(
+                            (_otpSettings.ResendCooldownSeconds - elapsed.TotalSeconds)));
+                    _logger.LogWarning(
+                        "Rate limit OTP (cooldown de reenvío). TraceId={TraceId} Email={Email} Rule={Rule} RetryAfterSeconds={RetryAfterSeconds}",
+                        TraceId,
+                        maskedEmail,
+                        "ResendCooldown",
+                        remaining);
+                    throw new RateLimitException(
+                        $"Esperá {remaining} segundos antes de pedir otro código.",
+                        remaining);
+                }
+
+                await EnsureOtpSendAllowedAsync(challenge.Email, ipAddress, now, transactionToken);
+
+                var code = _secureTokenGenerator.GenerateNumericCode();
+                challenge.RotateCode(
+                    _secureTokenGenerator.ComputeOtpHash(challenge.Id, code),
+                    now,
+                    now.AddMinutes(_otpSettings.CodeLifetimeMinutes));
+                challenge.UpdateIpAddress(ipAddress);
+
+                await _challengeRepository.AddRequestLogAsync(
+                    new OtpRequestLog(
+                        Guid.NewGuid(),
+                        challenge.Id,
+                        challenge.Email,
+                        challenge.Purpose,
+                        ipAddress,
+                        now),
+                    transactionToken);
+
+                updatedChallenge = challenge;
+                codeToSend = code;
+            }, cancellationToken);
+        }
+        catch (ConflictException)
+        {
+            throw new DomainException("El código es inválido o expiró. Pedí uno nuevo.");
         }
 
-        var maskedEmail = LogSanitizer.MaskEmail(challenge.Email);
-        var elapsed = now - challenge.LastSentAt;
-        if (elapsed < TimeSpan.FromSeconds(_otpSettings.ResendCooldownSeconds))
+        if (failure is not null)
         {
-            var remaining = Math.Max(
-                1,
-                (int)Math.Ceiling(
-                    (_otpSettings.ResendCooldownSeconds - elapsed.TotalSeconds)));
-            _logger.LogWarning(
-                "Rate limit OTP (cooldown de reenvío). TraceId={TraceId} Email={Email} Rule={Rule} RetryAfterSeconds={RetryAfterSeconds}",
-                TraceId,
-                maskedEmail,
-                "ResendCooldown",
-                remaining);
-            throw new RateLimitException(
-                $"Esperá {remaining} segundos antes de pedir otro código.",
-                remaining);
+            throw failure;
         }
 
-        await EnsureOtpSendAllowedAsync(challenge.Email, ipAddress, now, cancellationToken);
-
-        var code = _secureTokenGenerator.GenerateNumericCode();
-        challenge.RotateCode(
-            _secureTokenGenerator.ComputeOtpHash(challenge.Id, code),
-            now,
-            now.AddMinutes(_otpSettings.CodeLifetimeMinutes));
-        challenge.UpdateIpAddress(ipAddress);
-
-        await _challengeRepository.AddRequestLogAsync(
-            new OtpRequestLog(
-                Guid.NewGuid(),
-                challenge.Id,
-                challenge.Email,
-                challenge.Purpose,
-                ipAddress,
-                now),
-            cancellationToken);
-
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        var sentChallenge = updatedChallenge!;
         _logger.LogInformation(
             "Reenvío de OTP registrado en OtpRequestLogs. TraceId={TraceId} Email={Email} Purpose={Purpose} ExpiresAtUtc={ExpiresAtUtc:u}",
             TraceId,
-            maskedEmail,
-            challenge.Purpose,
-            challenge.ExpiresAt);
-        await SendCodeAsync(challenge, code, cancellationToken);
+            LogSanitizer.MaskEmail(sentChallenge.Email),
+            sentChallenge.Purpose,
+            sentChallenge.ExpiresAt);
+        await SendCodeAsync(sentChallenge, codeToSend!, cancellationToken);
 
-        return BuildChallengeResponse(challenge);
+        return BuildChallengeResponse(sentChallenge);
     }
 
     public async Task<AuthSessionDto> GetSessionAsync(
@@ -402,38 +482,48 @@ public class AuthService : IAuthService
         string? fullName,
         CancellationToken cancellationToken)
     {
-        await EnsureOtpSendAllowedAsync(email, ipAddress, now, cancellationToken);
+        AuthChallenge? challenge = null;
+        string? codeToSend = null;
+        var maskedEmail = LogSanitizer.MaskEmail(email);
 
-        var challengeId = _secureTokenGenerator.GenerateToken();
-        var code = _secureTokenGenerator.GenerateNumericCode();
-        var challenge = new AuthChallenge(
-            challengeId,
-            purpose,
-            email,
-            _secureTokenGenerator.ComputeOtpHash(challengeId, code),
-            now,
-            now.AddMinutes(_otpSettings.CodeLifetimeMinutes),
-            _otpSettings.MaxAttempts,
-            userId,
-            passwordHash,
-            fullName,
-            ipAddress);
+        await _unitOfWork.ExecuteInTransactionAsync(async transactionToken =>
+        {
+            await EnsureOtpSendAllowedAsync(email, ipAddress, now, transactionToken);
 
-        await _challengeRepository.AddAsync(challenge, cancellationToken);
-        await _challengeRepository.AddRequestLogAsync(
-            new OtpRequestLog(Guid.NewGuid(), challenge.Id, email, purpose, ipAddress, now),
-            cancellationToken);
+            var challengeId = _secureTokenGenerator.GenerateToken();
+            var code = _secureTokenGenerator.GenerateNumericCode();
+            var created = new AuthChallenge(
+                challengeId,
+                purpose,
+                email,
+                _secureTokenGenerator.ComputeOtpHash(challengeId, code),
+                now,
+                now.AddMinutes(_otpSettings.CodeLifetimeMinutes),
+                _otpSettings.MaxAttempts,
+                userId,
+                passwordHash,
+                fullName,
+                ipAddress);
 
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await _challengeRepository.AddAsync(created, transactionToken);
+            await _challengeRepository.AddRequestLogAsync(
+                new OtpRequestLog(Guid.NewGuid(), created.Id, email, purpose, ipAddress, now),
+                transactionToken);
+
+            challenge = created;
+            codeToSend = code;
+        }, cancellationToken);
+
+        var createdChallenge = challenge!;
         _logger.LogInformation(
             "Desafío OTP creado y registrado en OtpRequestLogs. TraceId={TraceId} Email={Email} Purpose={Purpose} ExpiresAtUtc={ExpiresAtUtc:u}",
             TraceId,
-            LogSanitizer.MaskEmail(email),
+            maskedEmail,
             purpose,
-            challenge.ExpiresAt);
-        await SendCodeAsync(challenge, code, cancellationToken);
+            createdChallenge.ExpiresAt);
+        await SendCodeAsync(createdChallenge, codeToSend!, cancellationToken);
 
-        return challenge;
+        return createdChallenge;
     }
 
     private async Task<AuthChallenge> GetActiveChallengeAsync(
@@ -451,7 +541,7 @@ public class AuthService : IAuthService
             throw new DomainException("El código es inválido o expiró. Pedí uno nuevo.");
         }
 
-        var challenge = await _challengeRepository.GetByIdAsync(challengeId.Trim(), cancellationToken);
+        var challenge = await _challengeRepository.GetByIdForUpdateAsync(challengeId.Trim(), cancellationToken);
         if (challenge is null ||
             challenge.Purpose != purpose ||
             challenge.IsConsumed ||
@@ -469,11 +559,15 @@ public class AuthService : IAuthService
         return challenge;
     }
 
-    private async Task VerifyCodeAsync(
+    /// <summary>
+    /// Verifica el código y registra el intento fallido o el consumo por agotamiento.
+    /// No lanza ni persiste: la transacción que lo invoca confirma los cambios y luego
+    /// el llamador traduce el error devuelto para no revertir el intento fallido.
+    /// </summary>
+    private DomainException? VerifyCode(
         AuthChallenge challenge,
         string? code,
-        DateTime now,
-        CancellationToken cancellationToken)
+        DateTime now)
     {
         var maskedEmail = LogSanitizer.MaskEmail(challenge.Email);
 
@@ -486,7 +580,7 @@ public class AuthService : IAuthService
                 challenge.Purpose,
                 challenge.IsExpired(now),
                 challenge.IsConsumed);
-            throw new DomainException("El código es inválido o expiró. Pedí uno nuevo.");
+            return new DomainException("El código es inválido o expiró. Pedí uno nuevo.");
         }
 
         if (challenge.AttemptCount >= challenge.MaxAttempts)
@@ -499,8 +593,7 @@ public class AuthService : IAuthService
                 challenge.AttemptCount,
                 challenge.MaxAttempts);
             challenge.Consume(now);
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-            throw new DomainException("Usaste demasiados intentos. Pedí un código nuevo.");
+            return new DomainException("Usaste demasiados intentos. Pedí un código nuevo.");
         }
 
         var normalizedCode = (code ?? string.Empty).Trim();
@@ -515,7 +608,7 @@ public class AuthService : IAuthService
                 TraceId,
                 maskedEmail,
                 challenge.Purpose);
-            return;
+            return null;
         }
 
         challenge.RegisterFailedAttempt();
@@ -531,8 +624,7 @@ public class AuthService : IAuthService
             challenge.Consume(now);
         }
 
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-        throw new DomainException("El código es inválido o expiró. Pedí uno nuevo.");
+        return new DomainException("El código es inválido o expiró. Pedí uno nuevo.");
     }
 
     private async Task EnsureOtpSendAllowedAsync(
@@ -541,6 +633,9 @@ public class AuthService : IAuthService
         DateTime now,
         CancellationToken cancellationToken)
     {
+        // Serializa el cupo por email/IP dentro de la transacción antes de contar envíos.
+        await _challengeRepository.LockOtpQuotaAsync(email, ipAddress, cancellationToken);
+
         var maskedEmail = LogSanitizer.MaskEmail(email);
         var windowStart = now.AddMinutes(-_otpSettings.SendWindowMinutes);
         var dayStart = now.AddDays(-1);

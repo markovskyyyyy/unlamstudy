@@ -57,6 +57,17 @@ public class AuthServiceTests
         _tokenGenerator.Setup(generator => generator.GenerateToken(It.IsAny<User>(), It.IsAny<string>()))
             .Returns(Token);
         _unitOfWork.Setup(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        _unitOfWork
+            .Setup(unit => unit.ExecuteInTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task>>(),
+                It.IsAny<CancellationToken>()))
+            .Returns<Func<CancellationToken, Task>, CancellationToken>((operation, token) => operation(token));
+        _challenges
+            .Setup(repository => repository.LockOtpQuotaAsync(
+                It.IsAny<string>(),
+                It.IsAny<string?>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
         _emailSender
             .Setup(sender => sender.SendOtpAsync(
                 It.IsAny<string>(),
@@ -101,6 +112,12 @@ public class AuthServiceTests
                     challenge.Email == ValidEmail &&
                     challenge.PasswordHash == HashedPassword &&
                     challenge.FullName == "Juan Pérez"),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+        _challenges.Verify(
+            repository => repository.LockOtpQuotaAsync(
+                ValidEmail,
+                It.IsAny<string?>(),
                 It.IsAny<CancellationToken>()),
             Times.Once);
         _emailSender.Verify(
@@ -388,7 +405,7 @@ public class AuthServiceTests
     public async Task VerifyRegistrationAsync_WithValidCode_ShouldCreateVerifiedUser()
     {
         var challenge = CreateChallenge(AuthChallengePurpose.Registration);
-        _challenges.Setup(repository => repository.GetByIdAsync(ChallengeId, It.IsAny<CancellationToken>()))
+        _challenges.Setup(repository => repository.GetByIdForUpdateAsync(ChallengeId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(challenge);
         _users.Setup(repository => repository.GetByEmailAsync(ValidEmail, It.IsAny<CancellationToken>()))
             .ReturnsAsync((User?)null);
@@ -411,7 +428,7 @@ public class AuthServiceTests
     public async Task VerifyRegistrationAsync_WhenEmailAlreadyExists_ShouldConsumeCodeAndThrow()
     {
         var challenge = CreateChallenge(AuthChallengePurpose.Registration);
-        _challenges.Setup(repository => repository.GetByIdAsync(ChallengeId, It.IsAny<CancellationToken>()))
+        _challenges.Setup(repository => repository.GetByIdForUpdateAsync(ChallengeId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(challenge);
         _users.Setup(repository => repository.GetByEmailAsync(ValidEmail, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new User(Guid.NewGuid(), ValidEmail, HashedPassword, "Ya existe"));
@@ -434,7 +451,7 @@ public class AuthServiceTests
             "Juan Pérez",
             emailVerifiedAt: _time.UtcNow.UtcDateTime.AddMonths(-2));
         var challenge = CreateChallenge(AuthChallengePurpose.Login, user.Id);
-        _challenges.Setup(repository => repository.GetByIdAsync(ChallengeId, It.IsAny<CancellationToken>()))
+        _challenges.Setup(repository => repository.GetByIdForUpdateAsync(ChallengeId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(challenge);
         _users.Setup(repository => repository.GetByIdAsync(user.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(user);
@@ -454,7 +471,7 @@ public class AuthServiceTests
     {
         var user = new User(Guid.NewGuid(), ValidEmail, HashedPassword, "Juan Pérez");
         var challenge = CreateChallenge(AuthChallengePurpose.Login, user.Id);
-        _challenges.Setup(repository => repository.GetByIdAsync(ChallengeId, It.IsAny<CancellationToken>()))
+        _challenges.Setup(repository => repository.GetByIdForUpdateAsync(ChallengeId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(challenge);
         _secureTokens.Setup(generator => generator.VerifyOtp(
             It.IsAny<string>(),
@@ -476,7 +493,7 @@ public class AuthServiceTests
             AuthChallengePurpose.Login,
             userId: Guid.NewGuid(),
             createdAt: _time.UtcNow.UtcDateTime.AddMinutes(-2));
-        _challenges.Setup(repository => repository.GetByIdAsync(ChallengeId, It.IsAny<CancellationToken>()))
+        _challenges.Setup(repository => repository.GetByIdForUpdateAsync(ChallengeId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(challenge);
 
         var result = await CreateSut().ResendAsync(new ResendOtpRequestDto(ChallengeId));
@@ -497,12 +514,124 @@ public class AuthServiceTests
     public async Task ResendAsync_DuringCooldown_ShouldThrowRateLimit()
     {
         var challenge = CreateChallenge(AuthChallengePurpose.Login, userId: Guid.NewGuid());
-        _challenges.Setup(repository => repository.GetByIdAsync(ChallengeId, It.IsAny<CancellationToken>()))
+        _challenges.Setup(repository => repository.GetByIdForUpdateAsync(ChallengeId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(challenge);
 
         var act = async () => await CreateSut().ResendAsync(new ResendOtpRequestDto(ChallengeId));
 
         await act.Should().ThrowAsync<RateLimitException>();
+    }
+
+    [Fact]
+    public async Task VerifyLoginAsync_WhenInvalidCode_ShouldPersistAttemptBeforeThrowing()
+    {
+        var user = new User(Guid.NewGuid(), ValidEmail, HashedPassword, "Juan Pérez");
+        var challenge = CreateChallenge(AuthChallengePurpose.Login, user.Id);
+        _challenges.Setup(repository => repository.GetByIdForUpdateAsync(ChallengeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(challenge);
+        _secureTokens.Setup(generator => generator.VerifyOtp(
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string>())).Returns(false);
+
+        var transactionFailed = false;
+        _unitOfWork
+            .Setup(unit => unit.ExecuteInTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task>>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(async (Func<CancellationToken, Task> operation, CancellationToken token) =>
+            {
+                try
+                {
+                    await operation(token);
+                }
+                catch
+                {
+                    transactionFailed = true;
+                    throw;
+                }
+            });
+
+        var act = async () => await CreateSut().VerifyLoginAsync(
+            new VerifyOtpRequestDto(ChallengeId, "000000"));
+
+        await act.Should().ThrowAsync<DomainException>();
+        transactionFailed.Should().BeFalse();
+        challenge.AttemptCount.Should().Be(1);
+        challenge.IsConsumed.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task VerifyLoginAsync_WhenInvalidCodeReachesMaxAttempts_ShouldConsumeBeforeThrowing()
+    {
+        var user = new User(Guid.NewGuid(), ValidEmail, HashedPassword, "Juan Pérez");
+        var challenge = CreateChallenge(AuthChallengePurpose.Login, user.Id);
+        for (var attempt = 0; attempt < _otp.MaxAttempts - 1; attempt++)
+        {
+            challenge.RegisterFailedAttempt();
+        }
+
+        _challenges.Setup(repository => repository.GetByIdForUpdateAsync(ChallengeId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(challenge);
+        _secureTokens.Setup(generator => generator.VerifyOtp(
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string>())).Returns(false);
+
+        var act = async () => await CreateSut().VerifyLoginAsync(
+            new VerifyOtpRequestDto(ChallengeId, "000000"));
+
+        await act.Should().ThrowAsync<DomainException>();
+        challenge.AttemptCount.Should().Be(_otp.MaxAttempts);
+        challenge.IsConsumed.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task VerifyLoginAsync_WhenConcurrentConflict_ShouldThrowDomainException()
+    {
+        _unitOfWork
+            .Setup(unit => unit.ExecuteInTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task>>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ConflictException("conflicto concurrente"));
+
+        var act = async () => await CreateSut().VerifyLoginAsync(
+            new VerifyOtpRequestDto(ChallengeId, Code));
+
+        await act.Should().ThrowAsync<DomainException>()
+            .WithMessage("El código es inválido o expiró. Pedí uno nuevo.");
+    }
+
+    [Fact]
+    public async Task VerifyRegistrationAsync_WhenConcurrentConflict_ShouldThrowDomainException()
+    {
+        _unitOfWork
+            .Setup(unit => unit.ExecuteInTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task>>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ConflictException("conflicto concurrente"));
+
+        var act = async () => await CreateSut().VerifyRegistrationAsync(
+            new VerifyOtpRequestDto(ChallengeId, Code));
+
+        await act.Should().ThrowAsync<DomainException>()
+            .WithMessage("El código es inválido o expiró. Pedí uno nuevo.");
+    }
+
+    [Fact]
+    public async Task ResendAsync_WhenConcurrentConflict_ShouldThrowDomainException()
+    {
+        _unitOfWork
+            .Setup(unit => unit.ExecuteInTransactionAsync(
+                It.IsAny<Func<CancellationToken, Task>>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ConflictException("conflicto concurrente"));
+
+        var act = async () => await CreateSut().ResendAsync(
+            new ResendOtpRequestDto(ChallengeId));
+
+        await act.Should().ThrowAsync<DomainException>()
+            .WithMessage("El código es inválido o expiró. Pedí uno nuevo.");
     }
 
     [Fact]

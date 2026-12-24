@@ -14,18 +14,26 @@ public class ExamService : IExamService
     /// <summary>Puntos de reputación otorgados al autor de un examen aprobado.</summary>
     public const int ReputationPointsPerApprovedExam = 10;
 
+    public const int MaxAnswersPerRequest = 200;
+    public const int MaxItemKeyLength = 100;
+    public const int MaxAnswerValueLength = 1_000;
+
     private readonly IExamRepository _examRepository;
     private readonly IUserRepository _userRepository;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IContributionQuotaService _contributionQuotaService;
 
     public ExamService(
         IExamRepository examRepository,
         IUserRepository userRepository,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        IContributionQuotaService contributionQuotaService)
     {
         _examRepository = examRepository ?? throw new ArgumentNullException(nameof(examRepository));
         _userRepository = userRepository ?? throw new ArgumentNullException(nameof(userRepository));
         _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
+        _contributionQuotaService = contributionQuotaService
+            ?? throw new ArgumentNullException(nameof(contributionQuotaService));
     }
 
     public async Task<ExamSummaryDto> ImportAsync(
@@ -52,6 +60,8 @@ public class ExamService : IExamService
             imported.Model,
             uploadedById,
             imported.Document);
+
+        await _contributionQuotaService.EnsureCanContributeAsync(uploadedById, cancellationToken);
 
         await _examRepository.AddAsync(exam, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
@@ -82,14 +92,17 @@ public class ExamService : IExamService
         return ToDetail(exam);
     }
 
-    public Task<ExamSummaryDto> ApproveAsync(Guid id, CancellationToken cancellationToken = default) =>
-        ChangeStatusAsync(id, approve: true, reason: null, cancellationToken: cancellationToken);
+    public Task<ExamSummaryDto> ApproveAsync(
+        Guid id,
+        Guid reviewerId,
+        CancellationToken cancellationToken = default) =>
+        ChangeStatusAsync(id, approve: true, reason: null, reviewerId, cancellationToken);
 
     public Task<ExamSummaryDto> RejectAsync(Guid id, CancellationToken cancellationToken = default) =>
-        ChangeStatusAsync(id, approve: false, reason: null, cancellationToken: cancellationToken);
+        ChangeStatusAsync(id, approve: false, reason: null, reviewerId: null, cancellationToken);
 
     public Task<ExamSummaryDto> RejectAsync(Guid id, string? reason, CancellationToken cancellationToken = default) =>
-        ChangeStatusAsync(id, approve: false, reason, cancellationToken);
+        ChangeStatusAsync(id, approve: false, reason, reviewerId: null, cancellationToken);
 
     public async Task<IReadOnlyList<ExamSummaryDto>> GetPendingAsync(CancellationToken cancellationToken = default)
     {
@@ -108,6 +121,8 @@ public class ExamService : IExamService
         ArgumentNullException.ThrowIfNull(request);
 
         var answers = request.Answers ?? Array.Empty<ExamAnswerDto>();
+        ValidateAnswerBatch(answers);
+
         var byExam = answers
             .Where(answer => answer.ExamId != Guid.Empty && !string.IsNullOrWhiteSpace(answer.ItemKey))
             .GroupBy(answer => answer.ExamId);
@@ -121,6 +136,11 @@ public class ExamService : IExamService
         {
             var exam = await _examRepository.GetByIdAsync(group.Key, cancellationToken)
                 ?? throw new KeyNotFoundException("No se encontró uno de los exámenes a corregir.");
+
+            if (!exam.IsApproved)
+            {
+                throw new KeyNotFoundException("El examen no está disponible para corregir.");
+            }
 
             scale ??= exam.Document.Scale;
 
@@ -161,10 +181,45 @@ public class ExamService : IExamService
             results);
     }
 
+    internal static void ValidateAnswerBatch(IReadOnlyList<ExamAnswerDto>? answers)
+    {
+        if (answers is null)
+        {
+            return;
+        }
+
+        if (answers.Count > MaxAnswersPerRequest)
+        {
+            throw new DomainException(
+                $"No se pueden enviar más de {MaxAnswersPerRequest} respuestas en una corrección.");
+        }
+
+        foreach (var answer in answers)
+        {
+            if (answer is null)
+            {
+                throw new DomainException("La corrección contiene una respuesta vacía.");
+            }
+
+            if ((answer.ItemKey?.Length ?? 0) > MaxItemKeyLength)
+            {
+                throw new DomainException(
+                    $"La clave de ítem no puede superar los {MaxItemKeyLength} caracteres.");
+            }
+
+            if ((answer.Value?.Length ?? 0) > MaxAnswerValueLength)
+            {
+                throw new DomainException(
+                    $"La respuesta no puede superar los {MaxAnswerValueLength} caracteres.");
+            }
+        }
+    }
+
     private async Task<ExamSummaryDto> ChangeStatusAsync(
         Guid id,
         bool approve,
         string? reason,
+        Guid? reviewerId,
         CancellationToken cancellationToken)
     {
         var exam = await _examRepository.GetByIdAsync(id, cancellationToken)
@@ -172,6 +227,16 @@ public class ExamService : IExamService
 
         if (approve)
         {
+            if (reviewerId is null || reviewerId == Guid.Empty)
+            {
+                throw new DomainException("La aprobación debe indicar quién la revisó.");
+            }
+
+            if (exam.UploadedById == reviewerId)
+            {
+                throw new DomainException("No podés aprobar tu propio examen.");
+            }
+
             exam.Approve();
             await GrantReputationAsync(exam.UploadedById, cancellationToken);
         }

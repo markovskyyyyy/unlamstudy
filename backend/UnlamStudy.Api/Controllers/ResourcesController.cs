@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using UnlamStudy.Api.Configuration;
 using UnlamStudy.Api.Extensions;
 using UnlamStudy.Application.Abstractions.Services;
 using UnlamStudy.Application.Dtos.Resources;
@@ -28,9 +29,12 @@ public class ResourcesController : ControllerBase
     /// los apuntes Markdown creados en <c>POST /api/resources/notes</c>.
     /// </summary>
     [HttpPost]
+    [EnableRateLimiting("contributions")]
+    [RequestSizeLimit(RequestSizeLimits.ResourceCreate)]
     [ProducesResponseType(typeof(ResourceDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<ResourceDto>> Create(
         [FromBody] CreateResourceDto request,
         CancellationToken cancellationToken)
@@ -44,6 +48,7 @@ public class ResourcesController : ControllerBase
     /// <summary>Crea un apunte colaborativo en Markdown. Queda Pending hasta su moderación.</summary>
     [HttpPost("notes")]
     [EnableRateLimiting("contributions")]
+    [RequestSizeLimit(RequestSizeLimits.NoteContent)]
     [ProducesResponseType(typeof(ResourceDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -89,6 +94,7 @@ public class ResourcesController : ControllerBase
     /// </summary>
     [HttpPost("{id:guid}/proposals")]
     [EnableRateLimiting("contributions")]
+    [RequestSizeLimit(RequestSizeLimits.NoteContent)]
     [ProducesResponseType(typeof(NoteEditProposalDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]

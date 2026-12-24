@@ -21,6 +21,23 @@ public sealed record ImportedExam(
 /// </summary>
 public static class ExamJson
 {
+    public const int MaxJsonLength = 1_000_000;
+    public const int MaxTitleLength = 200;
+    public const int MaxDescriptionLength = 1000;
+    public const int MaxSections = 50;
+    public const int MaxItemsPerSection = 200;
+    public const int MaxTotalItems = 500;
+    public const int MaxSectionIdLength = 80;
+    public const int MaxInstructionLength = 4000;
+    public const int MaxPassageLength = 50_000;
+    public const int MaxOptions = 20;
+    public const int MaxOptionLength = 1000;
+    public const int MaxTextLength = 20_000;
+    public const int MaxSteps = 100;
+    public const int MaxStepLength = 4000;
+    public const int MaxDialogueTurns = 200;
+    public const int MaxScaleBands = 50;
+
     private const string DefaultExerciseTitle = "Práctica de desarrollo";
 
     private const string DefaultExerciseDescription =
@@ -34,6 +51,12 @@ public static class ExamJson
         if (string.IsNullOrWhiteSpace(json))
         {
             throw new DomainException("El examen está vacío: se esperaba un objeto JSON.");
+        }
+
+        if (json.Length > MaxJsonLength)
+        {
+            throw new DomainException(
+                $"El JSON del examen no puede superar los {MaxJsonLength} caracteres.");
         }
 
         JsonDocument parsed;
@@ -64,6 +87,10 @@ public static class ExamJson
                 ?? (exerciseFormat ? DefaultExerciseTitle : string.Empty)).Trim();
             var description = (GetString(root, "descripcion", "description")
                 ?? (exerciseFormat ? DefaultExerciseDescription : string.Empty)).Trim();
+
+            ValidateMaxLength(title, MaxTitleLength, "El título del examen");
+            ValidateMaxLength(description, MaxDescriptionLength, "La descripción del examen");
+
             var model = GetInt(root, "modelo", "model") ?? 0;
             var scale = ParseScale(root);
             var sections = ParseSections(root);
@@ -93,6 +120,12 @@ public static class ExamJson
             TryGetProperty(scale, new[] { "bandas", "bands", "tramos" }, out var bands) &&
             bands.ValueKind == JsonValueKind.Array)
         {
+            if (bands.GetArrayLength() > MaxScaleBands)
+            {
+                throw new DomainException(
+                    $"La escala no puede tener más de {MaxScaleBands} bandas.");
+            }
+
             var parsedBands = new List<GradeBand>();
             foreach (var band in bands.EnumerateArray())
             {
@@ -129,6 +162,12 @@ public static class ExamJson
 
         if (sectionsElement.ValueKind == JsonValueKind.Array)
         {
+            if (sectionsElement.GetArrayLength() > MaxSections)
+            {
+                throw new DomainException(
+                    $"El examen no puede tener más de {MaxSections} secciones.");
+            }
+
             var index = 0;
             foreach (var element in sectionsElement.EnumerateArray())
             {
@@ -140,6 +179,12 @@ public static class ExamJson
         {
             foreach (var property in sectionsElement.EnumerateObject())
             {
+                if (sections.Count >= MaxSections)
+                {
+                    throw new DomainException(
+                        $"El examen no puede tener más de {MaxSections} secciones.");
+                }
+
                 sections.Add(ParseSection(property.Value, property.Name));
             }
         }
@@ -152,6 +197,8 @@ public static class ExamJson
         {
             throw new DomainException("El examen no contiene secciones válidas.");
         }
+
+        EnsureTotalItems(sections);
 
         return sections;
     }
@@ -169,6 +216,11 @@ public static class ExamJson
         var passage = GetString(element, "texto", "text", "passage", "lectura");
         var type = MapSectionType(GetString(element, "tipo", "type")) ?? InferSectionType(element);
         var options = GetStringArray(element, "opciones", "options", "banco", "bank", "destinos", "opciones_derecha");
+
+        ValidateMaxLength(id, MaxSectionIdLength, "El id de la sección");
+        ValidateMaxLength(instruction, MaxInstructionLength, "La instrucción de la sección");
+        ValidateMaxLength(passage, MaxPassageLength, "El texto de apoyo de la sección");
+        ValidateOptions(options, $"La sección '{id}'");
 
         if (type == ExamSectionType.Dialogue)
         {
@@ -218,7 +270,7 @@ public static class ExamJson
                     }
 
                     var prompt = GetString(raw, "enunciado", "prompt", "texto", "consigna");
-                    items.Add(BuildItem(sectionId, items.Count, prompt, itemOptions, answer, points));
+                    AddItem(items, sectionId, BuildItem(sectionId, items.Count, prompt, itemOptions, answer, points));
                 }
 
                 break;
@@ -237,7 +289,7 @@ public static class ExamJson
                         throw new DomainException($"En la sección '{sectionId}' (cloze) hay un hueco sin respuesta.");
                     }
 
-                    items.Add(BuildItem(sectionId, items.Count, null, null, answer!, points));
+                    AddItem(items, sectionId, BuildItem(sectionId, items.Count, null, null, answer!, points));
                 }
 
                 break;
@@ -252,8 +304,12 @@ public static class ExamJson
                     destinos.AddRange(pairs
                         .Select(pair => GetString(pair, "destino", "respuesta", "right", "answer") ?? string.Empty)
                         .Where(value => !string.IsNullOrWhiteSpace(value)));
-                    destinos.AddRange(GetStringArray(element, "distractores", "extras"));
+                    var distractors = GetStringArray(element, "distractores", "extras");
+                    ValidateOptions(distractors, $"La sección '{sectionId}'");
+                    destinos.AddRange(distractors);
                 }
+
+                ValidateOptions(destinos, $"La sección '{sectionId}'");
 
                 foreach (var raw in pairs)
                 {
@@ -264,7 +320,7 @@ public static class ExamJson
                         throw new DomainException($"En la sección '{sectionId}' (matching) hay una pareja sin destino.");
                     }
 
-                    items.Add(BuildItem(sectionId, items.Count, origen, null, destino!, points));
+                    AddItem(items, sectionId, BuildItem(sectionId, items.Count, origen, null, destino!, points));
                 }
 
                 break;
@@ -282,11 +338,12 @@ public static class ExamJson
                             throw new DomainException($"En la sección '{sectionId}' (unscramble) hay un ítem vacío.");
                         }
 
-                        items.Add(BuildItem(sectionId, items.Count, null, null, sentence!, points));
+                        AddItem(items, sectionId, BuildItem(sectionId, items.Count, null, null, sentence!, points));
                         continue;
                     }
 
                     var tokens = GetStringArray(raw, "tokens", "palabras", "wordBank", "palabras_desordenadas");
+                    ValidateOptions(tokens, $"La sección '{sectionId}'");
                     var answer = GetString(raw, "respuesta", "answer", "orden", "oracion")
                         ?? (tokens.Count > 0 ? string.Join(' ', tokens) : null);
                     if (string.IsNullOrWhiteSpace(answer))
@@ -295,7 +352,7 @@ public static class ExamJson
                     }
 
                     var prompt = tokens.Count > 0 ? string.Join(' ', tokens) : null;
-                    items.Add(BuildItem(sectionId, items.Count, prompt, null, answer!, points));
+                    AddItem(items, sectionId, BuildItem(sectionId, items.Count, prompt, null, answer!, points));
                 }
 
                 break;
@@ -308,7 +365,7 @@ public static class ExamJson
                     if (raw.ValueKind == JsonValueKind.String)
                     {
                         var consigna = raw.GetString() ?? string.Empty;
-                        items.Add(BuildItem(sectionId, items.Count, consigna, null, string.Empty, points, true));
+                        AddItem(items, sectionId, BuildItem(sectionId, items.Count, consigna, null, string.Empty, points, true));
                         continue;
                     }
 
@@ -322,7 +379,7 @@ public static class ExamJson
                         model = string.Join("\n\n", steps);
                     }
 
-                    items.Add(BuildItem(
+                    AddItem(items, sectionId, BuildItem(
                         sectionId, items.Count, prompt, null, model, points, true, steps, finalAnswer));
                 }
 
@@ -345,10 +402,20 @@ public static class ExamJson
 
         foreach (var raw in EnumerateItems(element, "guion", "dialogo", "turnos", "script"))
         {
+            if (turns.Count >= MaxDialogueTurns)
+            {
+                throw new DomainException(
+                    $"La sección '{id}' (diálogo) no puede tener más de {MaxDialogueTurns} turnos.");
+            }
+
             var speaker = GetString(raw, "rol", "speaker", "who", "estudiante") ?? "A";
             var text = GetString(raw, "texto", "text", "line", "linea") ?? string.Empty;
             var answer = GetString(raw, "respuesta", "answer", "pregunta");
             var isBlank = GetBool(raw, "hueco", "blank") ?? !string.IsNullOrWhiteSpace(answer);
+
+            ValidateMaxLength(speaker, MaxTitleLength, "El hablante del diálogo");
+            ValidateMaxLength(text, MaxTextLength, "El texto del diálogo");
+            ValidateMaxLength(answer, MaxTextLength, "La respuesta del diálogo");
 
             if (isBlank)
             {
@@ -358,7 +425,7 @@ public static class ExamJson
                 }
 
                 var key = $"{id}:{items.Count + 1}";
-                items.Add(new ExamItem(key, null, null, answer!, points));
+                AddItem(items, id, new ExamItem(key, null, null, answer!, points));
                 turns.Add(new DialogueTurn(speaker, text, key));
                 continue;
             }
@@ -396,6 +463,12 @@ public static class ExamJson
         {
             index++;
 
+            if (sections.Count >= MaxSections)
+            {
+                throw new DomainException(
+                    $"El examen no puede tener más de {MaxSections} secciones.");
+            }
+
             if (exercise.ValueKind != JsonValueKind.Object)
             {
                 throw new DomainException("Cada ejercicio debe ser un objeto JSON con 'enunciado' e 'incisos'.");
@@ -407,9 +480,13 @@ public static class ExamJson
                 id = index.ToString();
             }
 
+            ValidateMaxLength(id, MaxSectionIdLength, "El id de la sección");
+
             var passage = GetString(exercise, "enunciado", "consigna", "texto", "descripcion");
             var points = GetInt(exercise, "puntos", "points") ?? 1;
             var instruction = GetString(exercise, "instruccion", "instruction") ?? DefaultExerciseInstruction;
+            ValidateMaxLength(passage, MaxPassageLength, "El texto de apoyo de la sección");
+            ValidateMaxLength(instruction, MaxInstructionLength, "La instrucción de la sección");
             var items = new List<ExamItem>();
 
             if (TryGetProperty(exercise, new[] { "incisos", "partes" }, out var incisosElement) &&
@@ -422,7 +499,7 @@ public static class ExamJson
             {
                 if (raw.ValueKind == JsonValueKind.String)
                 {
-                    items.Add(BuildItem(id, items.Count, raw.GetString(), null, string.Empty, points, true));
+                    AddItem(items, id, BuildItem(id, items.Count, raw.GetString(), null, string.Empty, points, true));
                     continue;
                 }
 
@@ -438,7 +515,7 @@ public static class ExamJson
                     solution = string.Join("\n\n", steps);
                 }
 
-                items.Add(BuildItem(
+                AddItem(items, id, BuildItem(
                     id, items.Count, CombineInciso(label, prompt), null, solution, itemPoints, true, steps, finalAnswer));
             }
 
@@ -453,7 +530,7 @@ public static class ExamJson
                     solution = string.Join("\n\n", steps);
                 }
 
-                items.Add(BuildItem(id, 0, null, null, solution, points, true, steps, finalAnswer));
+                AddItem(items, id, BuildItem(id, 0, null, null, solution, points, true, steps, finalAnswer));
             }
 
             sections.Add(new ExamSection(id, ExamSectionType.Open, instruction, items, passage));
@@ -463,6 +540,8 @@ public static class ExamJson
         {
             throw new DomainException("El examen no contiene ejercicios válidos.");
         }
+
+        EnsureTotalItems(sections);
 
         return sections;
     }
@@ -498,6 +577,12 @@ public static class ExamJson
             answer ??= extracted;
         }
 
+        if (explicitSteps.Count > MaxSteps)
+        {
+            throw new DomainException(
+                $"La resolución no puede tener más de {MaxSteps} pasos.");
+        }
+
         var steps = explicitSteps.Count > 0
             ? explicitSteps
                 .SelectMany(step => ExamResolution.SplitSteps(step) is { Count: > 0 } split
@@ -506,6 +591,20 @@ public static class ExamJson
                 .Where(step => step.Length > 0)
                 .ToList()
             : ExamResolution.SplitSteps(source);
+
+        if (steps.Count > MaxSteps)
+        {
+            throw new DomainException(
+                $"La resolución no puede tener más de {MaxSteps} pasos.");
+        }
+
+        if (steps.Any(step => step.Length > MaxStepLength))
+        {
+            throw new DomainException(
+                $"Cada paso de la resolución no puede superar los {MaxStepLength} caracteres.");
+        }
+
+        ValidateMaxLength(answer, MaxTextLength, "La respuesta final del ítem");
 
         return (steps, answer);
     }
@@ -519,8 +618,84 @@ public static class ExamJson
         int points,
         bool selfAssessed = false,
         IReadOnlyList<string>? steps = null,
-        string? finalAnswer = null) =>
-        new($"{sectionId}:{index + 1}", prompt, options, answer, points, selfAssessed, steps, finalAnswer);
+        string? finalAnswer = null)
+    {
+        ValidateMaxLength(prompt, MaxTextLength, "El enunciado del ítem");
+        ValidateMaxLength(answer, MaxTextLength, "La respuesta del ítem");
+        ValidateMaxLength(finalAnswer, MaxTextLength, "La respuesta final del ítem");
+
+        if (options is not null)
+        {
+            ValidateOptions(options, "Un ítem");
+        }
+
+        if (steps is not null)
+        {
+            if (steps.Count > MaxSteps)
+            {
+                throw new DomainException(
+                    $"La resolución no puede tener más de {MaxSteps} pasos.");
+            }
+
+            if (steps.Any(step => (step?.Length ?? 0) > MaxStepLength))
+            {
+                throw new DomainException(
+                    $"Cada paso de la resolución no puede superar los {MaxStepLength} caracteres.");
+            }
+        }
+
+        return new ExamItem(
+            $"{sectionId}:{index + 1}",
+            prompt,
+            options,
+            answer,
+            points,
+            selfAssessed,
+            steps,
+            finalAnswer);
+    }
+
+    private static void AddItem(List<ExamItem> items, string sectionId, ExamItem item)
+    {
+        if (items.Count >= MaxItemsPerSection)
+        {
+            throw new DomainException(
+                $"La sección '{sectionId}' no puede tener más de {MaxItemsPerSection} ítems.");
+        }
+
+        items.Add(item);
+    }
+
+    private static void EnsureTotalItems(IReadOnlyList<ExamSection> sections)
+    {
+        if (sections.Sum(section => section.Items.Count) > MaxTotalItems)
+        {
+            throw new DomainException(
+                $"El examen no puede tener más de {MaxTotalItems} ítems en total.");
+        }
+    }
+
+    private static void ValidateOptions(IReadOnlyList<string> options, string context)
+    {
+        if (options.Count > MaxOptions)
+        {
+            throw new DomainException($"{context} no puede tener más de {MaxOptions} opciones.");
+        }
+
+        if (options.Any(option => (option?.Length ?? 0) > MaxOptionLength))
+        {
+            throw new DomainException(
+                $"{context} tiene una opción que supera los {MaxOptionLength} caracteres.");
+        }
+    }
+
+    private static void ValidateMaxLength(string? value, int maxLength, string label)
+    {
+        if ((value?.Length ?? 0) > maxLength)
+        {
+            throw new DomainException($"{label} no puede superar los {maxLength} caracteres.");
+        }
+    }
 
     private static ExamSectionType? MapSectionType(string? raw) => (raw ?? string.Empty).Trim().ToLowerInvariant() switch
     {

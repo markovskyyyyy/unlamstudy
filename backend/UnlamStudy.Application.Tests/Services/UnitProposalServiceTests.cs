@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Moq;
 using UnlamStudy.Application.Abstractions.Persistence;
+using UnlamStudy.Application.Abstractions.Services;
 using UnlamStudy.Application.Dtos.Subjects;
 using UnlamStudy.Application.Services;
 using UnlamStudy.Domain.Entities;
@@ -22,15 +23,25 @@ public class UnitProposalServiceTests
     private readonly Mock<IResourceRepository> _resources = new();
     private readonly Mock<IUserRepository> _users = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
+    private readonly Mock<IContributionQuotaService> _contributionQuota = new();
     private readonly FixedTimeProvider _timeProvider = new(Now);
 
-    private UnitProposalService CreateSut() => new(
-        _proposals.Object,
-        _subjects.Object,
-        _resources.Object,
-        _users.Object,
-        _unitOfWork.Object,
-        _timeProvider);
+    public UnitProposalServiceTests()
+    {
+        _contributionQuota
+            .Setup(q => q.EnsureCanContributeAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+    }
+
+    private UnitProposalService CreateSut() =>
+        new(
+            _proposals.Object,
+            _subjects.Object,
+            _resources.Object,
+            _users.Object,
+            _unitOfWork.Object,
+            _timeProvider,
+            _contributionQuota.Object);
 
     private static Subject BuildSubject()
     {
@@ -87,6 +98,28 @@ public class UnitProposalServiceTests
                 It.IsAny<CancellationToken>()),
             Times.Once);
         _unitOfWork.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task CreateAsync_WhenContributionQuotaReached_ShouldThrowRateLimitAndNotPersist()
+    {
+        var subject = BuildSubject();
+        SetupContext(subject);
+        _contributionQuota
+            .Setup(q => q.EnsureCanContributeAsync(AuthorId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new RateLimitException("Límite alcanzado.", 3600));
+        var sut = CreateSut();
+
+        var act = async () => await sut.CreateAsync(
+            SubjectId,
+            BuildRequest(new UnitProposalItemRequest(null, 1, "Lógica")),
+            AuthorId);
+
+        await act.Should().ThrowAsync<RateLimitException>();
+        _proposals.Verify(
+            repository => repository.AddAsync(It.IsAny<UnitProposal>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        _unitOfWork.Verify(unit => unit.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
