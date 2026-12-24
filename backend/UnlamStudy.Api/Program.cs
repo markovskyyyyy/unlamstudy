@@ -212,8 +212,21 @@ builder.Services.AddRateLimiter(options =>
                 AutoReplenishment = true
             }));
 
-    // Corrección anónima de exámenes: ventana fija + concurrencia acotada por IP.
-    options.AddPolicy(ExamGradeRateLimiter.PolicyName, ExamGradeRateLimiter.CreatePartition);
+options.AddPolicy(ExamGradeRateLimiter.PolicyName, ExamGradeRateLimiter.CreatePartition);
+
+    // Solicitudes de amistad: hasta 20 invitaciones por usuario cada 15 minutos.
+    options.AddPolicy("friends", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.User.FindFirst(JwtTokenGenerator.UserIdClaim)?.Value
+                ?? httpContext.Connection.RemoteIpAddress?.ToString()
+                ?? "anonymous",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 20,
+                Window = TimeSpan.FromMinutes(15),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
 });
 
 // Health checks: /health (API + base de datos) y /health/live (liveness).

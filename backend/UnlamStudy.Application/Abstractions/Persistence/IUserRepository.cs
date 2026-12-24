@@ -17,4 +17,16 @@ public interface IUserRepository
 
     /// <summary>Devuelve los usuarios con más reputación, para el ranking.</summary>
     Task<IReadOnlyList<User>> GetTopByReputationAsync(int take, CancellationToken cancellationToken = default);
+
+    /// <summary>Obtiene un lote de usuarios por sus identificadores.</summary>
+    Task<IReadOnlyList<User>> GetByIdsAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Busca estudiantes por nombre completo o correo institucional excluyendo al usuario actual.
+    /// </summary>
+    Task<IReadOnlyList<User>> SearchAsync(
+        string query,
+        Guid excludeUserId,
+        int take,
+        CancellationToken cancellationToken = default);
 }

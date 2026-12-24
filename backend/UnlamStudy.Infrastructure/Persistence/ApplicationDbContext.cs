@@ -42,6 +42,10 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
 
     public DbSet<OtpRequestLog> OtpRequestLogs => Set<OtpRequestLog>();
 
+public DbSet<Friendship> Friendships => Set<Friendship>();
+
+    public DbSet<Notification> Notifications => Set<Notification>();
+
     public async Task ExecuteInTransactionAsync(
         Func<CancellationToken, Task> operation,
         CancellationToken cancellationToken = default)

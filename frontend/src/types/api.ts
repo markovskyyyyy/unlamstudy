@@ -558,3 +558,138 @@ export interface GuideCompletionResult {
 export interface RejectItemRequest {
   reason: string | null
 }
+
+/* -------------------------------------------------------------------------- */
+/* Amigos, compañeros y notificaciones                                        */
+/* -------------------------------------------------------------------------- */
+
+export type FriendshipStatus = 'Pending' | 'Accepted' | 'Rejected'
+
+export type FriendRelationshipStatus =
+  | 'None'
+  | 'OutgoingPending'
+  | 'IncomingPending'
+  | 'Friends'
+
+export type FriendRequestDirection = 'Incoming' | 'Outgoing'
+
+export interface StudentSearchResult {
+  userId: string
+  fullName: string
+  emailHint: string
+  role: UserRole
+  reputationPoints: number
+  relationshipStatus: FriendRelationshipStatus
+  friendshipId: string | null
+}
+
+export interface FriendRequest {
+  friendshipId: string
+  userId: string
+  fullName: string
+  emailHint: string
+  role: UserRole
+  reputationPoints: number
+  direction: FriendRequestDirection
+  status: FriendshipStatus
+  createdAt: string
+}
+
+export interface FriendRequestsOverview {
+  incoming: FriendRequest[]
+  outgoing: FriendRequest[]
+}
+
+export interface FriendSubjectBadge {
+  subjectId: string
+  name: string
+  code: string
+  year: number
+  isSharedWithMe: boolean
+}
+
+export interface FriendSummary {
+  friendshipId: string
+  userId: string
+  fullName: string
+  emailHint: string
+  role: UserRole
+  reputationPoints: number
+  friendsSince: string
+  currentSubjectsCount: number
+  approvedSubjectsCount: number
+  commonCurrentSubjectsCount: number
+  currentSubjects: FriendSubjectBadge[]
+}
+
+export interface FriendApprovedSubject {
+  subjectId: string
+  name: string
+  code: string
+  year: number
+  grade: number | null
+  approvedAt: string
+  isApprovedByMe: boolean
+}
+
+export interface FriendSubjectActivity {
+  subjectId: string
+  subjectName: string
+  subjectCode: string
+  guidesCompleted: number
+  examsTaken: number
+  averageGrade: number
+}
+
+export interface FriendComparison {
+  myCurrentSubjectsCount: number
+  myApprovedSubjectsCount: number
+  myExamAttempts: number
+  myGuidesCompleted: number
+  sharedApprovedSubjectsCount: number
+  sharedCurrentSubjects: FriendSubjectBadge[]
+}
+
+export interface FriendSharedProgress {
+  friendshipId: string
+  userId: string
+  fullName: string
+  emailHint: string
+  role: UserRole
+  reputationPoints: number
+  friendsSince: string
+  totalCurriculumSubjects: number
+  approvedSubjectsCount: number
+  currentSubjectsCount: number
+  averageSubjectGrade: number | null
+  commonCurrentSubjectsCount: number
+  examAttempts: number
+  guidesCompleted: number
+  averageExamGrade: number
+  averageGuidePercentage: number
+  currentSubjects: FriendSubjectBadge[]
+  approvedSubjects: FriendApprovedSubject[]
+  subjectActivity: FriendSubjectActivity[]
+  comparison: FriendComparison
+}
+
+export type NotificationType = 'FriendRequestReceived' | 'FriendRequestAccepted'
+
+export interface NotificationSummary {
+  unreadCount: number
+  pendingFriendRequestsCount: number
+}
+
+export interface UserNotification {
+  id: string
+  type: NotificationType
+  actorUserId: string | null
+  actorFullName: string | null
+  referenceId: string | null
+  title: string
+  message: string
+  isRead: boolean
+  readAt: string | null
+  createdAt: string
+  friendRequestStatus: FriendshipStatus | null
+}

@@ -46,7 +46,11 @@ public class ExceptionHandlingMiddleware
                 emailDelivery.Message),
             ConflictException => (
                 StatusCodes.Status409Conflict,
-                "Conflicto de versión",
+                "Conflicto",
+                exception.Message),
+            ForbiddenException => (
+                StatusCodes.Status403Forbidden,
+                "Acceso denegado",
                 exception.Message),
             DbUpdateConcurrencyException => (
                 StatusCodes.Status409Conflict,

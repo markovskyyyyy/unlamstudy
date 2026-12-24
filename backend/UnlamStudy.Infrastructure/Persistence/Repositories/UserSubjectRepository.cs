@@ -21,6 +21,22 @@ public class UserSubjectRepository : IUserSubjectRepository
             .Where(userSubject => userSubject.UserId == userId)
             .ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<UserSubject>> GetByUsersAsync(
+        IEnumerable<Guid> userIds,
+        CancellationToken cancellationToken = default)
+    {
+        var ids = userIds.Distinct().ToList();
+        if (ids.Count == 0)
+        {
+            return Array.Empty<UserSubject>();
+        }
+
+        return await _context.UserSubjects
+            .AsNoTracking()
+            .Where(userSubject => ids.Contains(userSubject.UserId))
+            .ToListAsync(cancellationToken);
+    }
+
     public Task<UserSubject?> GetAsync(
         Guid userId,
         Guid subjectId,
