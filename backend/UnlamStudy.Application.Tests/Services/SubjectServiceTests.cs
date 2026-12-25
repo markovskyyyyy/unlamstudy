@@ -4,6 +4,7 @@ using UnlamStudy.Application.Abstractions.Persistence;
 using UnlamStudy.Application.Seed;
 using UnlamStudy.Application.Services;
 using UnlamStudy.Domain.Entities;
+using UnlamStudy.Domain.Enums;
 using UnlamStudy.Domain.Exceptions;
 
 namespace UnlamStudy.Application.Tests.Services;
@@ -11,10 +12,15 @@ namespace UnlamStudy.Application.Tests.Services;
 public class SubjectServiceTests
 {
     private readonly Mock<ISubjectRepository> _subjects = new();
+    private readonly Mock<ISubjectPrerequisiteRepository> _prerequisites = new();
     private readonly Mock<IUserSubjectRepository> _userSubjects = new();
     private readonly Mock<IUnitOfWork> _unitOfWork = new();
 
-    private SubjectService CreateSut() => new(_subjects.Object, _userSubjects.Object, _unitOfWork.Object);
+    private SubjectService CreateSut() => new(
+        _subjects.Object,
+        _prerequisites.Object,
+        _userSubjects.Object,
+        _unitOfWork.Object);
 
     private static Subject BuildSubjectWithUnits(int year)
     {
@@ -681,5 +687,299 @@ public class SubjectServiceTests
             .Select(unit => unit.Title)
             .Should()
             .Equal(expectedUnits);
+    }
+
+    [Fact]
+    public async Task SyncPrerequisitesAsync_WhenEmpty_ShouldInsertAll100LinksIdempotently()
+    {
+        var allSubjects = CurriculumSubjects.Create();
+        var store = new List<SubjectPrerequisite>();
+
+        _subjects.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(allSubjects);
+        _prerequisites.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => store.ToList());
+        _prerequisites
+            .Setup(r => r.AddRangeAsync(It.IsAny<IEnumerable<SubjectPrerequisite>>(), It.IsAny<CancellationToken>()))
+            .Callback<IEnumerable<SubjectPrerequisite>, CancellationToken>((items, _) => store.AddRange(items))
+            .Returns(Task.CompletedTask);
+
+        var sut = CreateSut();
+
+        var firstCount = await sut.SyncPrerequisitesAsync();
+        var secondCount = await sut.SyncPrerequisitesAsync();
+
+        firstCount.Should().Be(100);
+        secondCount.Should().Be(100);
+        store.Should().HaveCount(100);
+        _prerequisites.Verify(
+            r => r.AddRangeAsync(It.IsAny<IEnumerable<SubjectPrerequisite>>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+        _prerequisites.Verify(
+            r => r.RemoveRange(It.IsAny<IEnumerable<SubjectPrerequisite>>()),
+            Times.Never);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task SyncPrerequisitesAsync_WhenObsoleteLinkExists_ShouldRemoveIt()
+    {
+        var allSubjects = CurriculumSubjects.Create();
+        var byCode = allSubjects.ToDictionary(subject => subject.Code);
+        var obsolete = new SubjectPrerequisite(Guid.NewGuid(), byCode["03621"].Id, byCode["03622"].Id);
+        var store = new List<SubjectPrerequisite> { obsolete };
+
+        _subjects.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(allSubjects);
+        _prerequisites.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => store.ToList());
+        _prerequisites
+            .Setup(r => r.AddRangeAsync(It.IsAny<IEnumerable<SubjectPrerequisite>>(), It.IsAny<CancellationToken>()))
+            .Callback<IEnumerable<SubjectPrerequisite>, CancellationToken>((items, _) => store.AddRange(items))
+            .Returns(Task.CompletedTask);
+        _prerequisites
+            .Setup(r => r.RemoveRange(It.IsAny<IEnumerable<SubjectPrerequisite>>()))
+            .Callback<IEnumerable<SubjectPrerequisite>>(items =>
+            {
+                foreach (var item in items.ToList())
+                {
+                    store.Remove(item);
+                }
+            });
+
+        var sut = CreateSut();
+
+        var count = await sut.SyncPrerequisitesAsync();
+
+        count.Should().Be(100);
+        store.Should().HaveCount(100);
+        store.Should().NotContain(obsolete);
+        _unitOfWork.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task GetAcademicCorrelativesAsync_WhenAnonymous_ShouldReturnFullPlanBaseline()
+    {
+        var (allSubjects, links, _) = BuildOfficialPlanGraph();
+
+        _subjects.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(allSubjects);
+        _prerequisites.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(links);
+
+        var sut = CreateSut();
+
+        var result = await sut.GetAcademicCorrelativesAsync();
+
+        result.Summary.TotalSubjects.Should().Be(63);
+        result.Summary.ApprovedCount.Should().Be(0);
+        result.Summary.InProgressCount.Should().Be(0);
+        result.Summary.AvailableCount.Should().Be(10);
+        result.Summary.BlockedCount.Should().Be(53);
+
+        result.Subjects.Should().HaveCount(63);
+        result.Subjects.Should().BeInAscendingOrder(node => node.Year);
+
+        var discreteMath = result.Subjects.Single(node => node.Code == "03621");
+        discreteMath.HasPrerequisites.Should().BeFalse();
+        discreteMath.Status.Should().Be(SubjectAcademicStatus.Available);
+        discreteMath.Prerequisites.Should().BeEmpty();
+        discreteMath.MissingPrerequisites.Should().BeEmpty();
+        discreteMath.Unlocks.Select(item => item.Code)
+            .Should().BeEquivalentTo(new[] { "03635", "03636", "03651", "03680" });
+
+        foreach (var electiveCode in new[] { "03672", "03673", "03674" })
+        {
+            var elective = result.Subjects.Single(node => node.Code == electiveCode);
+            elective.Status.Should().Be(SubjectAcademicStatus.Blocked);
+            elective.Prerequisites.Select(item => item.Code)
+                .Should().BeEquivalentTo(new[] { "03652", "03653", "03661" });
+            elective.ElectiveOptions.Should().HaveCount(5);
+            elective.ElectiveOptions.Select(option => option.Key).Should().OnlyHaveUniqueItems();
+            elective.ElectiveOptions.Count(option => option.Code == "03679").Should().Be(2);
+        }
+
+        _userSubjects.Verify(
+            r => r.GetByUserAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task GetAcademicCorrelativesAsync_WhenAuthenticated_ShouldClassifyApprovedInProgressAvailableAndBlocked()
+    {
+        var userId = Guid.NewGuid();
+        var (allSubjects, links, byCode) = BuildOfficialPlanGraph();
+
+        var approved03621 = new UserSubject(Guid.NewGuid(), userId, byCode["03621"].Id);
+        approved03621.MarkApproved(9);
+        var approved03623 = new UserSubject(Guid.NewGuid(), userId, byCode["03623"].Id);
+        approved03623.MarkApproved(8);
+        var approved03629 = new UserSubject(Guid.NewGuid(), userId, byCode["03629"].Id);
+        approved03629.MarkApproved(7);
+        var inProgress03622 = new UserSubject(Guid.NewGuid(), userId, byCode["03622"].Id);
+        var inProgress03635 = new UserSubject(Guid.NewGuid(), userId, byCode["03635"].Id);
+
+        _subjects.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(allSubjects);
+        _prerequisites.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(links);
+        _userSubjects.Setup(r => r.GetByUserAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                approved03621,
+                approved03623,
+                approved03629,
+                inProgress03622,
+                inProgress03635
+            });
+
+        var sut = CreateSut();
+
+        var result = await sut.GetAcademicCorrelativesAsync(userId);
+        var nodeByCode = result.Subjects.ToDictionary(node => node.Code);
+
+        nodeByCode["03621"].Status.Should().Be(SubjectAcademicStatus.Approved);
+        nodeByCode["03621"].Grade.Should().Be(9);
+        nodeByCode["03621"].MissingPrerequisites.Should().BeEmpty();
+
+        nodeByCode["03623"].Status.Should().Be(SubjectAcademicStatus.Approved);
+        nodeByCode["03623"].Grade.Should().Be(8);
+
+        nodeByCode["03629"].Status.Should().Be(SubjectAcademicStatus.Approved);
+        nodeByCode["03629"].Grade.Should().Be(7);
+
+        nodeByCode["03622"].Status.Should().Be(SubjectAcademicStatus.InProgress);
+        nodeByCode["03622"].Grade.Should().BeNull();
+        nodeByCode["03622"].MissingPrerequisites.Should().BeEmpty();
+
+        nodeByCode["03635"].Status.Should().Be(SubjectAcademicStatus.InProgress);
+        nodeByCode["03635"].Grade.Should().BeNull();
+        nodeByCode["03635"].Prerequisites.Should().OnlyContain(item => item.IsApproved);
+        nodeByCode["03635"].MissingPrerequisites.Should().BeEmpty();
+
+        // Todas sus correlativas previas (03621 y 03629) están aprobadas.
+        nodeByCode["03636"].Status.Should().Be(SubjectAcademicStatus.Available);
+        nodeByCode["03636"].MissingPrerequisites.Should().BeEmpty();
+
+        // Requiere 03622, que está solo en curso (no aprobada).
+        nodeByCode["03628"].Status.Should().Be(SubjectAcademicStatus.Blocked);
+        nodeByCode["03628"].MissingPrerequisites.Should().ContainSingle(item =>
+            item.Code == "03622" && item.IsInProgress && !item.IsApproved);
+
+        // Requiere 03635, que está solo en curso (no aprobada).
+        nodeByCode["03640"].Status.Should().Be(SubjectAcademicStatus.Blocked);
+        nodeByCode["03640"].MissingPrerequisites.Should().ContainSingle(item =>
+            item.Code == "03635" && item.IsInProgress && !item.IsApproved);
+
+        // Requiere 03629 (aprobada) y 03638 (no aprobada).
+        nodeByCode["03649"].Status.Should().Be(SubjectAcademicStatus.Blocked);
+        nodeByCode["03649"].MissingPrerequisites.Should().ContainSingle(item => item.Code == "03638");
+
+        result.Summary.TotalSubjects.Should().Be(63);
+        result.Summary.ApprovedCount.Should().Be(result.Subjects.Count(n => n.Status == SubjectAcademicStatus.Approved));
+        result.Summary.InProgressCount.Should().Be(result.Subjects.Count(n => n.Status == SubjectAcademicStatus.InProgress));
+        result.Summary.AvailableCount.Should().Be(result.Subjects.Count(n => n.Status == SubjectAcademicStatus.Available));
+        result.Summary.BlockedCount.Should().Be(result.Subjects.Count(n => n.Status == SubjectAcademicStatus.Blocked));
+        (result.Summary.ApprovedCount
+            + result.Summary.InProgressCount
+            + result.Summary.AvailableCount
+            + result.Summary.BlockedCount).Should().Be(63);
+    }
+
+    [Fact]
+    public async Task GetSubjectCorrelativesAsync_ShouldReturnNodeWithPrerequisitesMissingUnlocksAndElectives()
+    {
+        var userId = Guid.NewGuid();
+        var (allSubjects, links, byCode) = BuildOfficialPlanGraph();
+        var elective = byCode["03672"];
+        var approved03652 = new UserSubject(Guid.NewGuid(), userId, byCode["03652"].Id);
+        approved03652.MarkApproved(10);
+
+        _subjects.Setup(r => r.GetByIdAsync(elective.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(elective);
+        _subjects.Setup(r => r.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(allSubjects);
+        _prerequisites.Setup(r => r.GetPrerequisitesForSubjectAsync(elective.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(links.Where(link => link.SubjectId == elective.Id).ToList());
+        _prerequisites.Setup(r => r.GetUnlockedBySubjectAsync(elective.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<SubjectPrerequisite>());
+        _userSubjects.Setup(r => r.GetByUserAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { approved03652 });
+
+        var sut = CreateSut();
+
+        var node = await sut.GetSubjectCorrelativesAsync(elective.Id, userId);
+
+        node.Id.Should().Be(elective.Id);
+        node.Code.Should().Be("03672");
+        node.Status.Should().Be(SubjectAcademicStatus.Blocked);
+        node.Grade.Should().BeNull();
+        node.HasPrerequisites.Should().BeTrue();
+        node.Prerequisites.Select(item => item.Code)
+            .Should().BeEquivalentTo(new[] { "03652", "03653", "03661" });
+        node.MissingPrerequisites.Select(item => item.Code)
+            .Should().BeEquivalentTo(new[] { "03653", "03661" });
+        node.Unlocks.Should().BeEmpty();
+        node.ElectiveOptions.Should().HaveCount(5);
+    }
+
+    [Fact]
+    public async Task GetSubjectCorrelativesAsync_WhenSubjectHasNoLinks_ShouldNotQueryAllSubjects()
+    {
+        var subject = new Subject(Guid.NewGuid(), "Materia Aislada", "99999", 1);
+
+        _subjects.Setup(r => r.GetByIdAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(subject);
+        _prerequisites.Setup(r => r.GetPrerequisitesForSubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<SubjectPrerequisite>());
+        _prerequisites.Setup(r => r.GetUnlockedBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<SubjectPrerequisite>());
+
+        var sut = CreateSut();
+
+        var node = await sut.GetSubjectCorrelativesAsync(subject.Id);
+
+        node.Status.Should().Be(SubjectAcademicStatus.Available);
+        node.HasPrerequisites.Should().BeFalse();
+        node.Prerequisites.Should().BeEmpty();
+        node.MissingPrerequisites.Should().BeEmpty();
+        node.Unlocks.Should().BeEmpty();
+        _subjects.Verify(r => r.GetAllAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task GetSubjectCorrelativesAsync_WhenSubjectNotFound_ShouldThrowKeyNotFound()
+    {
+        var missingId = Guid.NewGuid();
+        _subjects.Setup(r => r.GetByIdAsync(missingId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Subject?)null);
+
+        var sut = CreateSut();
+
+        var act = async () => await sut.GetSubjectCorrelativesAsync(missingId);
+
+        await act.Should().ThrowAsync<KeyNotFoundException>();
+    }
+
+    private static (
+        IReadOnlyList<Subject> Subjects,
+        IReadOnlyList<SubjectPrerequisite> Links,
+        Dictionary<string, Subject> ByCode) BuildOfficialPlanGraph()
+    {
+        var allSubjects = CurriculumSubjects.Create();
+        var byCode = allSubjects.ToDictionary(subject => subject.Code, StringComparer.OrdinalIgnoreCase);
+        var links = new List<SubjectPrerequisite>();
+
+        foreach (var (subjectCode, prerequisiteCodes) in CurriculumPrerequisites.RequiredBySubjectCode)
+        {
+            var subject = byCode[subjectCode];
+            foreach (var prerequisiteCode in prerequisiteCodes)
+            {
+                var prerequisite = byCode[prerequisiteCode];
+                links.Add(new SubjectPrerequisite(Guid.NewGuid(), subject.Id, prerequisite.Id));
+            }
+        }
+
+        return (allSubjects, links, byCode);
     }
 }

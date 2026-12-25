@@ -1,8 +1,11 @@
 using UnlamStudy.Application.Abstractions.Persistence;
 using UnlamStudy.Application.Abstractions.Services;
+using UnlamStudy.Application.Dtos.Discovery;
 using UnlamStudy.Application.Dtos.Subjects;
 using UnlamStudy.Application.Seed;
+using UnlamStudy.Domain.Correlatives;
 using UnlamStudy.Domain.Entities;
+using UnlamStudy.Domain.Enums;
 using UnlamStudy.Domain.Exceptions;
 
 namespace UnlamStudy.Application.Services;
@@ -11,15 +14,18 @@ namespace UnlamStudy.Application.Services;
 public class SubjectService : ISubjectService
 {
     private readonly ISubjectRepository _subjectRepository;
+    private readonly ISubjectPrerequisiteRepository _prerequisiteRepository;
     private readonly IUserSubjectRepository _userSubjectRepository;
     private readonly IUnitOfWork _unitOfWork;
 
     public SubjectService(
         ISubjectRepository subjectRepository,
+        ISubjectPrerequisiteRepository prerequisiteRepository,
         IUserSubjectRepository userSubjectRepository,
         IUnitOfWork unitOfWork)
     {
         _subjectRepository = subjectRepository ?? throw new ArgumentNullException(nameof(subjectRepository));
+        _prerequisiteRepository = prerequisiteRepository ?? throw new ArgumentNullException(nameof(prerequisiteRepository));
         _userSubjectRepository = userSubjectRepository ?? throw new ArgumentNullException(nameof(userSubjectRepository));
         _unitOfWork = unitOfWork ?? throw new ArgumentNullException(nameof(unitOfWork));
     }
@@ -197,6 +203,238 @@ public class SubjectService : ISubjectService
             .Select(subject => MapToDto(subject))
             .ToList();
     }
+
+    public async Task<int> SyncPrerequisitesAsync(CancellationToken cancellationToken = default)
+    {
+        var subjects = await _subjectRepository.GetAllAsync(cancellationToken);
+        var subjectByCode = subjects.ToDictionary(subject => subject.Code, StringComparer.OrdinalIgnoreCase);
+        var existingLinks = await _prerequisiteRepository.GetAllAsync(cancellationToken);
+
+        var desiredPairs = new HashSet<(Guid SubjectId, Guid PrerequisiteSubjectId)>();
+
+        foreach (var (subjectCode, prerequisiteCodes) in CurriculumPrerequisites.RequiredBySubjectCode)
+        {
+            if (!subjectByCode.TryGetValue(subjectCode, out var subject))
+            {
+                continue;
+            }
+
+            foreach (var prerequisiteCode in prerequisiteCodes)
+            {
+                if (!subjectByCode.TryGetValue(prerequisiteCode, out var prerequisite))
+                {
+                    continue;
+                }
+
+                if (subject.Id == prerequisite.Id)
+                {
+                    continue;
+                }
+
+                desiredPairs.Add((subject.Id, prerequisite.Id));
+            }
+        }
+
+        var existingPairs = existingLinks
+            .Select(link => (link.SubjectId, link.PrerequisiteSubjectId))
+            .ToHashSet();
+
+        var toAdd = desiredPairs
+            .Where(pair => !existingPairs.Contains(pair))
+            .Select(pair => new SubjectPrerequisite(Guid.NewGuid(), pair.SubjectId, pair.PrerequisiteSubjectId))
+            .ToList();
+
+        var toRemove = existingLinks
+            .Where(link => !desiredPairs.Contains((link.SubjectId, link.PrerequisiteSubjectId)))
+            .ToList();
+
+        if (toAdd.Count > 0)
+        {
+            await _prerequisiteRepository.AddRangeAsync(toAdd, cancellationToken);
+        }
+
+        if (toRemove.Count > 0)
+        {
+            _prerequisiteRepository.RemoveRange(toRemove);
+        }
+
+        if (toAdd.Count > 0 || toRemove.Count > 0)
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+
+        return desiredPairs.Count;
+    }
+
+    public async Task<AcademicCorrelativesDto> GetAcademicCorrelativesAsync(
+        Guid? userId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var subjects = await _subjectRepository.GetAllAsync(cancellationToken);
+        var links = await _prerequisiteRepository.GetAllAsync(cancellationToken);
+        var userSubjectBySubjectId = await GetUserSubjectMapAsync(userId, cancellationToken);
+
+        var subjectById = subjects.ToDictionary(subject => subject.Id);
+        var approvedIds = userSubjectBySubjectId.Values
+            .Where(userSubject => userSubject.IsApproved)
+            .Select(userSubject => userSubject.SubjectId)
+            .ToHashSet();
+        var inProgressIds = userSubjectBySubjectId.Values
+            .Where(userSubject => !userSubject.IsApproved)
+            .Select(userSubject => userSubject.SubjectId)
+            .ToHashSet();
+
+        var prereqIdsBySubjectId = links
+            .GroupBy(link => link.SubjectId)
+            .ToDictionary(
+                group => group.Key,
+                group => (IReadOnlyList<Guid>)group.Select(link => link.PrerequisiteSubjectId).ToList());
+
+        var unlockIdsBySubjectId = links
+            .GroupBy(link => link.PrerequisiteSubjectId)
+            .ToDictionary(
+                group => group.Key,
+                group => (IReadOnlyList<Guid>)group.Select(link => link.SubjectId).ToList());
+
+        var nodes = subjects
+            .OrderBy(subject => subject.Year)
+            .ThenBy(subject => subject.Code, StringComparer.Ordinal)
+            .Select(subject => BuildCorrelativeNode(
+                subject,
+                prereqIdsBySubjectId.GetValueOrDefault(subject.Id) ?? Array.Empty<Guid>(),
+                unlockIdsBySubjectId.GetValueOrDefault(subject.Id) ?? Array.Empty<Guid>(),
+                subjectById,
+                userSubjectBySubjectId,
+                approvedIds,
+                inProgressIds))
+            .ToList();
+
+        var summary = new AcademicStatusSummaryDto(
+            TotalSubjects: nodes.Count,
+            ApprovedCount: nodes.Count(node => node.Status == SubjectAcademicStatus.Approved),
+            InProgressCount: nodes.Count(node => node.Status == SubjectAcademicStatus.InProgress),
+            AvailableCount: nodes.Count(node => node.Status == SubjectAcademicStatus.Available),
+            BlockedCount: nodes.Count(node => node.Status == SubjectAcademicStatus.Blocked));
+
+        return new AcademicCorrelativesDto(summary, nodes);
+    }
+
+    public async Task<SubjectCorrelativeNodeDto> GetSubjectCorrelativesAsync(
+        Guid subjectId,
+        Guid? userId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var subject = await _subjectRepository.GetByIdAsync(subjectId, cancellationToken)
+            ?? throw new KeyNotFoundException($"No se encontró la materia con Id '{subjectId}'.");
+
+        var prerequisiteLinks = await _prerequisiteRepository.GetPrerequisitesForSubjectAsync(subjectId, cancellationToken);
+        var unlockedLinks = await _prerequisiteRepository.GetUnlockedBySubjectAsync(subjectId, cancellationToken);
+        var userSubjectBySubjectId = await GetUserSubjectMapAsync(userId, cancellationToken);
+
+        var approvedIds = userSubjectBySubjectId.Values
+            .Where(userSubject => userSubject.IsApproved)
+            .Select(userSubject => userSubject.SubjectId)
+            .ToHashSet();
+        var inProgressIds = userSubjectBySubjectId.Values
+            .Where(userSubject => !userSubject.IsApproved)
+            .Select(userSubject => userSubject.SubjectId)
+            .ToHashSet();
+
+        Dictionary<Guid, Subject> subjectById;
+        if (prerequisiteLinks.Count > 0 || unlockedLinks.Count > 0)
+        {
+            var allSubjects = await _subjectRepository.GetAllAsync(cancellationToken);
+            subjectById = allSubjects.ToDictionary(item => item.Id);
+            subjectById.TryAdd(subject.Id, subject);
+        }
+        else
+        {
+            subjectById = new Dictionary<Guid, Subject> { [subject.Id] = subject };
+        }
+
+        return BuildCorrelativeNode(
+            subject,
+            prerequisiteLinks.Select(link => link.PrerequisiteSubjectId),
+            unlockedLinks.Select(link => link.SubjectId),
+            subjectById,
+            userSubjectBySubjectId,
+            approvedIds,
+            inProgressIds);
+    }
+
+    private static SubjectCorrelativeNodeDto BuildCorrelativeNode(
+        Subject subject,
+        IEnumerable<Guid> rawPrerequisiteIds,
+        IEnumerable<Guid> rawUnlockIds,
+        IReadOnlyDictionary<Guid, Subject> subjectById,
+        IReadOnlyDictionary<Guid, UserSubject> userSubjectBySubjectId,
+        IReadOnlySet<Guid> approvedIds,
+        IReadOnlySet<Guid> inProgressIds)
+    {
+        var validPrerequisiteIds = rawPrerequisiteIds
+            .Where(id => id != Guid.Empty && id != subject.Id && subjectById.ContainsKey(id))
+            .Distinct()
+            .ToList();
+
+        var validUnlockIds = rawUnlockIds
+            .Where(id => id != Guid.Empty && id != subject.Id && subjectById.ContainsKey(id))
+            .Distinct()
+            .ToList();
+
+        var evaluation = SubjectCorrelativityEvaluator.Evaluate(
+            subject.Id,
+            validPrerequisiteIds,
+            approvedIds,
+            inProgressIds);
+
+        var prerequisites = MapCorrelativeRefs(validPrerequisiteIds, subjectById, userSubjectBySubjectId);
+        var missingPrerequisites = MapCorrelativeRefs(evaluation.MissingPrerequisiteIds, subjectById, userSubjectBySubjectId);
+        var unlocks = MapCorrelativeRefs(validUnlockIds, subjectById, userSubjectBySubjectId);
+
+        var electiveOptions = CurriculumPrerequisites
+            .GetElectiveOptionsForSubject(subject.Code)
+            .Select(option => new ElectiveOptionDto(option.Key, option.Code, option.Name, option.WeeklyHours))
+            .ToList();
+
+        var userSubject = userSubjectBySubjectId.GetValueOrDefault(subject.Id);
+        var grade = userSubject?.IsApproved == true ? userSubject.Grade : null;
+
+        return new SubjectCorrelativeNodeDto(
+            subject.Id,
+            subject.Code,
+            subject.Name,
+            subject.Year,
+            evaluation.Status,
+            grade,
+            prerequisites.Count > 0,
+            prerequisites,
+            missingPrerequisites,
+            unlocks,
+            electiveOptions);
+    }
+
+    private static IReadOnlyList<SubjectCorrelativeRefDto> MapCorrelativeRefs(
+        IEnumerable<Guid> subjectIds,
+        IReadOnlyDictionary<Guid, Subject> subjectById,
+        IReadOnlyDictionary<Guid, UserSubject> userSubjectBySubjectId) =>
+        subjectIds
+            .Where(id => subjectById.ContainsKey(id))
+            .Select(id =>
+            {
+                var related = subjectById[id];
+                var relatedUserSubject = userSubjectBySubjectId.GetValueOrDefault(id);
+
+                return new SubjectCorrelativeRefDto(
+                    related.Id,
+                    related.Code,
+                    related.Name,
+                    related.Year,
+                    relatedUserSubject?.IsApproved ?? false,
+                    relatedUserSubject is not null && !relatedUserSubject.IsApproved);
+            })
+            .OrderBy(item => item.Year)
+            .ThenBy(item => item.Code, StringComparer.Ordinal)
+            .ToList();
 
     private async Task<Dictionary<Guid, UserSubject>> GetUserSubjectMapAsync(
         Guid? userId,

@@ -20,6 +20,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
 
     public DbSet<Subject> Subjects => Set<Subject>();
 
+    public DbSet<SubjectPrerequisite> SubjectPrerequisites => Set<SubjectPrerequisite>();
+
     public DbSet<Unit> Units => Set<Unit>();
 
     public DbSet<Resource> Resources => Set<Resource>();
@@ -33,6 +35,8 @@ public class ApplicationDbContext : DbContext, IUnitOfWork
     public DbSet<StudyGuide> StudyGuides => Set<StudyGuide>();
 
     public DbSet<UserSubject> UserSubjects => Set<UserSubject>();
+
+    public DbSet<SubjectVote> SubjectVotes => Set<SubjectVote>();
 
     public DbSet<ExamAttempt> ExamAttempts => Set<ExamAttempt>();
 

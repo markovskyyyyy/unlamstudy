@@ -12,6 +12,7 @@ public static class DependencyInjection
         services.AddScoped<IContributionQuotaService, ContributionQuotaService>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<ISubjectService, SubjectService>();
+        services.AddScoped<ISubjectVoteService, SubjectVoteService>();
         services.AddScoped<IUnitProposalService, UnitProposalService>();
         services.AddScoped<IResourceService, ResourceService>();
         services.AddScoped<INoteService, NoteService>();

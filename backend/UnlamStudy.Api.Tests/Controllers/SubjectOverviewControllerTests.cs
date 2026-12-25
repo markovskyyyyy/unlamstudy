@@ -44,7 +44,10 @@ public class SubjectOverviewControllerTests
         1,
         1,
         2,
-        Array.Empty<SubjectUnitDto>());
+        Array.Empty<SubjectUnitDto>(),
+        Array.Empty<RelatedSubjectDto>(),
+        Array.Empty<RelatedSubjectDto>(),
+        Array.Empty<ElectiveOptionDto>());
 
     [Fact]
     public async Task GetOverview_Anonymous_ShouldPassNullUser()

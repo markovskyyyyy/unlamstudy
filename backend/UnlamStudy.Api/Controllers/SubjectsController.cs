@@ -61,6 +61,43 @@ public class SubjectsController : ControllerBase
         return Ok(subjects);
     }
 
+    /// <summary>
+    /// Devuelve el árbol completo de correlatividades del plan y el estado académico
+    /// calculado de cada materia según las aprobaciones y cursadas del usuario.
+    /// </summary>
+    [HttpGet("correlatives")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(AcademicCorrelativesDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<AcademicCorrelativesDto>> GetCorrelatives(
+        CancellationToken cancellationToken)
+    {
+        var correlatives = await _subjectService.GetAcademicCorrelativesAsync(
+            User.GetUserIdOrNull(),
+            cancellationToken);
+
+        return Ok(correlatives);
+    }
+
+    /// <summary>
+    /// Devuelve el estado académico y las correlativas previas/posteriores de una materia,
+    /// cruzándolas con el historial del usuario cuando hay sesión iniciada.
+    /// </summary>
+    [HttpGet("{id:guid}/correlatives")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(SubjectCorrelativeNodeDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<SubjectCorrelativeNodeDto>> GetSubjectCorrelatives(
+        Guid id,
+        CancellationToken cancellationToken)
+    {
+        var node = await _subjectService.GetSubjectCorrelativesAsync(
+            id,
+            User.GetUserIdOrNull(),
+            cancellationToken);
+
+        return Ok(node);
+    }
+
     /// <summary>Lista las unidades temáticas de una materia.</summary>
     [HttpGet("{id:guid}/units")]
     [AllowAnonymous]

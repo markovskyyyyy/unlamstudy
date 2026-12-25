@@ -56,4 +56,28 @@ public interface ISubjectService
     /// insertando únicamente las que todavía no existen según su código.
     /// </summary>
     Task<IReadOnlyList<SubjectDto>> SeedAllSubjectsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sincroniza de forma idempotente las correlatividades oficiales del plan vigente,
+    /// agregando las faltantes y eliminando las que ya no correspondan.
+    /// </summary>
+    Task<int> SyncPrerequisitesAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Devuelve el árbol completo de correlatividades del plan y el estado académico
+    /// calculado de cada materia. Si se indica <paramref name="userId"/>, cruza los
+    /// resultados con las materias aprobadas y en curso del estudiante.
+    /// </summary>
+    Task<AcademicCorrelativesDto> GetAcademicCorrelativesAsync(
+        Guid? userId = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Devuelve el estado académico y las correlativas previas/posteriores de una materia.
+    /// Si se indica <paramref name="userId"/>, cruza el resultado con el historial del estudiante.
+    /// </summary>
+    Task<SubjectCorrelativeNodeDto> GetSubjectCorrelativesAsync(
+        Guid subjectId,
+        Guid? userId = null,
+        CancellationToken cancellationToken = default);
 }

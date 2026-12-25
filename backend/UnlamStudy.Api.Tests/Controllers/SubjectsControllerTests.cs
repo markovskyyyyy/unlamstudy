@@ -101,6 +101,78 @@ public class SubjectsControllerTests
     }
 
     [Fact]
+    public async Task GetCorrelatives_WhenAnonymous_ShouldPassNullUserIdAndReturnOk()
+    {
+        var expected = new AcademicCorrelativesDto(
+            new AcademicStatusSummaryDto(0, 0, 0, 0, 0),
+            Array.Empty<SubjectCorrelativeNodeDto>());
+        _subjectService
+            .Setup(service => service.GetAcademicCorrelativesAsync(null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(expected);
+        var controller = CreateController();
+
+        var result = await controller.GetCorrelatives(CancellationToken.None);
+
+        var ok = result.Result.Should().BeOfType<OkObjectResult>().Subject;
+        ok.Value.Should().Be(expected);
+        _subjectService.Verify(
+            service => service.GetAcademicCorrelativesAsync(null, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task GetCorrelatives_WhenAuthenticated_ShouldPassUserIdAndReturnOk()
+    {
+        var userId = Guid.NewGuid();
+        var expected = new AcademicCorrelativesDto(
+            new AcademicStatusSummaryDto(1, 0, 0, 1, 0),
+            Array.Empty<SubjectCorrelativeNodeDto>());
+        _subjectService
+            .Setup(service => service.GetAcademicCorrelativesAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(expected);
+        var controller = CreateController(userId);
+
+        var result = await controller.GetCorrelatives(CancellationToken.None);
+
+        var ok = result.Result.Should().BeOfType<OkObjectResult>().Subject;
+        ok.Value.Should().Be(expected);
+        _subjectService.Verify(
+            service => service.GetAcademicCorrelativesAsync(userId, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task GetSubjectCorrelatives_WhenAuthenticated_ShouldPassSubjectAndUserIdAndReturnOk()
+    {
+        var userId = Guid.NewGuid();
+        var subjectId = Guid.NewGuid();
+        var expected = new SubjectCorrelativeNodeDto(
+            subjectId,
+            "03621",
+            "Matemática Discreta",
+            1,
+            SubjectAcademicStatus.Available,
+            null,
+            false,
+            Array.Empty<SubjectCorrelativeRefDto>(),
+            Array.Empty<SubjectCorrelativeRefDto>(),
+            Array.Empty<SubjectCorrelativeRefDto>(),
+            Array.Empty<UnlamStudy.Application.Dtos.Discovery.ElectiveOptionDto>());
+        _subjectService
+            .Setup(service => service.GetSubjectCorrelativesAsync(subjectId, userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(expected);
+        var controller = CreateController(userId);
+
+        var result = await controller.GetSubjectCorrelatives(subjectId, CancellationToken.None);
+
+        var ok = result.Result.Should().BeOfType<OkObjectResult>().Subject;
+        ok.Value.Should().Be(expected);
+        _subjectService.Verify(
+            service => service.GetSubjectCorrelativesAsync(subjectId, userId, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
     public async Task GetUnits_ShouldReturnOkWithUnits()
     {
         var subjectId = Guid.NewGuid();

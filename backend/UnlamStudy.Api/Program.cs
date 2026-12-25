@@ -370,6 +370,9 @@ static async Task SeedDataAsync(WebApplication app)
         // arrancar para preservar las estructuras propuestas y aprobadas por la comunidad.
         await SyncSubjectUnitsAsync(scope.ServiceProvider, logger);
 
+        var prerequisiteCount = await subjectService.SyncPrerequisitesAsync();
+        logger.LogInformation("Correlatividades sincronizadas: {Count}", prerequisiteCount);
+
         var moderatorEmail = app.Configuration["Seed:Moderator:Email"];
         var moderatorPassword = app.Configuration["Seed:Moderator:Password"];
 

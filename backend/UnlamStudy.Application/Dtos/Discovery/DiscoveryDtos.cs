@@ -41,7 +41,23 @@ public record SubjectUnitDto(
     string Title,
     int ResourceCount);
 
-/// <summary>Vista completa de una materia con métricas y progreso del alumno.</summary>
+/// <summary>Materia vinculada como correlativa previa o posterior.</summary>
+public record RelatedSubjectDto(
+    Guid Id,
+    string Name,
+    string Code,
+    int Year,
+    bool IsApproved,
+    bool IsMine);
+
+/// <summary>Opción de materia electiva disponible para cubrir Electiva I, II o III.</summary>
+public record ElectiveOptionDto(
+    string Key,
+    string Code,
+    string Name,
+    int WeeklyHours);
+
+/// <summary>Vista completa de una materia con métricas, correlativas y progreso del alumno.</summary>
 public record SubjectOverviewDto(
     Guid Id,
     string Name,
@@ -55,4 +71,7 @@ public record SubjectOverviewDto(
     int GuideCount,
     int MyCompletedGuides,
     int MyExamAttempts,
-    IReadOnlyList<SubjectUnitDto> Units);
+    IReadOnlyList<SubjectUnitDto> Units,
+    IReadOnlyList<RelatedSubjectDto> Prerequisites,
+    IReadOnlyList<RelatedSubjectDto> Unlocks,
+    IReadOnlyList<ElectiveOptionDto> ElectiveOptions);

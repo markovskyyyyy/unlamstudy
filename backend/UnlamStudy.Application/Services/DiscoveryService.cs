@@ -1,6 +1,7 @@
 using UnlamStudy.Application.Abstractions.Persistence;
 using UnlamStudy.Application.Abstractions.Services;
 using UnlamStudy.Application.Dtos.Discovery;
+using UnlamStudy.Application.Seed;
 using UnlamStudy.Domain.Entities;
 using UnlamStudy.Domain.Enums;
 using UnlamStudy.Domain.Exams;
@@ -11,6 +12,7 @@ namespace UnlamStudy.Application.Services;
 public class DiscoveryService : IDiscoveryService
 {
     private readonly ISubjectRepository _subjectRepository;
+    private readonly ISubjectPrerequisiteRepository _prerequisiteRepository;
     private readonly IUserRepository _userRepository;
     private readonly IResourceRepository _resourceRepository;
     private readonly IExamRepository _examRepository;
@@ -21,6 +23,7 @@ public class DiscoveryService : IDiscoveryService
 
     public DiscoveryService(
         ISubjectRepository subjectRepository,
+        ISubjectPrerequisiteRepository prerequisiteRepository,
         IUserRepository userRepository,
         IResourceRepository resourceRepository,
         IExamRepository examRepository,
@@ -30,6 +33,7 @@ public class DiscoveryService : IDiscoveryService
         IGuideCompletionRepository completionRepository)
     {
         _subjectRepository = subjectRepository ?? throw new ArgumentNullException(nameof(subjectRepository));
+        _prerequisiteRepository = prerequisiteRepository ?? throw new ArgumentNullException(nameof(prerequisiteRepository));
         _userRepository = userRepository ?? throw new ArgumentNullException(nameof(userRepository));
         _resourceRepository = resourceRepository ?? throw new ArgumentNullException(nameof(resourceRepository));
         _examRepository = examRepository ?? throw new ArgumentNullException(nameof(examRepository));
@@ -196,12 +200,15 @@ public class DiscoveryService : IDiscoveryService
 
         var isMine = false;
         UserSubject? userSubject = null;
+        var userSubjectBySubjectId = new Dictionary<Guid, UserSubject>();
         var myCompletedGuides = 0;
         var myExamAttempts = 0;
 
         if (userId is not null)
         {
-            userSubject = await _userSubjectRepository.GetAsync(userId.Value, subjectId, cancellationToken);
+            var userSubjects = await _userSubjectRepository.GetByUserAsync(userId.Value, cancellationToken);
+            userSubjectBySubjectId = userSubjects.ToDictionary(item => item.SubjectId);
+            userSubject = userSubjectBySubjectId.GetValueOrDefault(subjectId);
             isMine = userSubject is not null && !userSubject.IsApproved;
 
             var guideIds = guides.Select(guide => guide.Id).ToHashSet();
@@ -213,6 +220,33 @@ public class DiscoveryService : IDiscoveryService
             myCompletedGuides = completions.Count(completion => guideIds.Contains(completion.StudyGuideId));
             myExamAttempts = attempts.Count(attempt => examIds.Contains(attempt.ExamId));
         }
+
+        var prerequisiteLinks = await _prerequisiteRepository.GetPrerequisitesForSubjectAsync(subjectId, cancellationToken);
+        var unlockedLinks = await _prerequisiteRepository.GetUnlockedBySubjectAsync(subjectId, cancellationToken);
+
+        IReadOnlyList<RelatedSubjectDto> prerequisites = Array.Empty<RelatedSubjectDto>();
+        IReadOnlyList<RelatedSubjectDto> unlocks = Array.Empty<RelatedSubjectDto>();
+
+        if (prerequisiteLinks.Count > 0 || unlockedLinks.Count > 0)
+        {
+            var allSubjects = await _subjectRepository.GetAllAsync(cancellationToken);
+            var subjectById = allSubjects.ToDictionary(item => item.Id);
+
+            prerequisites = MapRelatedSubjects(
+                prerequisiteLinks.Select(link => link.PrerequisiteSubjectId),
+                subjectById,
+                userSubjectBySubjectId);
+
+            unlocks = MapRelatedSubjects(
+                unlockedLinks.Select(link => link.SubjectId),
+                subjectById,
+                userSubjectBySubjectId);
+        }
+
+        var electiveOptions = CurriculumPrerequisites
+            .GetElectiveOptionsForSubject(subject.Code)
+            .Select(option => new ElectiveOptionDto(option.Key, option.Code, option.Name, option.WeeklyHours))
+            .ToList();
 
         var resourcesByUnit = resources
             .GroupBy(resource => resource.UnitId)
@@ -240,8 +274,35 @@ public class DiscoveryService : IDiscoveryService
             guides.Count,
             myCompletedGuides,
             myExamAttempts,
-            units);
+            units,
+            prerequisites,
+            unlocks,
+            electiveOptions);
     }
+
+    private static IReadOnlyList<RelatedSubjectDto> MapRelatedSubjects(
+        IEnumerable<Guid> subjectIds,
+        IReadOnlyDictionary<Guid, Subject> subjectById,
+        IReadOnlyDictionary<Guid, UserSubject> userSubjectBySubjectId) =>
+        subjectIds
+            .Distinct()
+            .Where(id => subjectById.ContainsKey(id))
+            .Select(id =>
+            {
+                var related = subjectById[id];
+                var relatedUserSubject = userSubjectBySubjectId.GetValueOrDefault(id);
+
+                return new RelatedSubjectDto(
+                    related.Id,
+                    related.Name,
+                    related.Code,
+                    related.Year,
+                    relatedUserSubject?.IsApproved ?? false,
+                    relatedUserSubject is not null && !relatedUserSubject.IsApproved);
+            })
+            .OrderBy(item => item.Year)
+            .ThenBy(item => item.Code, StringComparer.Ordinal)
+            .ToList();
 
     private static bool Matches(string? text, string term) =>
         !string.IsNullOrWhiteSpace(text) &&

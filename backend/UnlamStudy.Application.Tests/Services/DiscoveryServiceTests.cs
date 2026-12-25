@@ -13,6 +13,7 @@ namespace UnlamStudy.Application.Tests.Services;
 public class DiscoveryServiceTests
 {
     private readonly Mock<ISubjectRepository> _subjects = new();
+    private readonly Mock<ISubjectPrerequisiteRepository> _prerequisites = new();
     private readonly Mock<IUserRepository> _users = new();
     private readonly Mock<IResourceRepository> _resources = new();
     private readonly Mock<IExamRepository> _exams = new();
@@ -23,6 +24,7 @@ public class DiscoveryServiceTests
 
     private DiscoveryService CreateSut() => new(
         _subjects.Object,
+        _prerequisites.Object,
         _users.Object,
         _resources.Object,
         _exams.Object,
@@ -227,8 +229,12 @@ public class DiscoveryServiceTests
             .ReturnsAsync(new[] { approvedExam, pendingExam });
         _guides.Setup(repo => repo.GetBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[] { approvedGuide });
-        _userSubjects.Setup(repo => repo.GetAsync(userId, subject.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new UserSubject(Guid.NewGuid(), userId, subject.Id));
+        _prerequisites.Setup(repo => repo.GetPrerequisitesForSubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<SubjectPrerequisite>());
+        _prerequisites.Setup(repo => repo.GetUnlockedBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<SubjectPrerequisite>());
+        _userSubjects.Setup(repo => repo.GetByUserAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new UserSubject(Guid.NewGuid(), userId, subject.Id) });
         _attempts.Setup(repo => repo.GetByUserAsync(userId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new[]
             {
@@ -267,10 +273,14 @@ public class DiscoveryServiceTests
             .ReturnsAsync(Array.Empty<Exam>());
         _guides.Setup(repo => repo.GetBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<StudyGuide>());
+        _prerequisites.Setup(repo => repo.GetPrerequisitesForSubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<SubjectPrerequisite>());
+        _prerequisites.Setup(repo => repo.GetUnlockedBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<SubjectPrerequisite>());
         var userSubject = new UserSubject(Guid.NewGuid(), userId, subject.Id);
         userSubject.MarkApproved(null);
-        _userSubjects.Setup(repo => repo.GetAsync(userId, subject.Id, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(userSubject);
+        _userSubjects.Setup(repo => repo.GetByUserAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { userSubject });
         _attempts.Setup(repo => repo.GetByUserAsync(userId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(Array.Empty<ExamAttempt>());
         _completions.Setup(repo => repo.GetByUserAsync(userId, It.IsAny<CancellationToken>()))
@@ -292,5 +302,94 @@ public class DiscoveryServiceTests
         var act = () => CreateSut().GetSubjectOverviewAsync(Guid.NewGuid());
 
         await act.Should().ThrowAsync<KeyNotFoundException>();
+    }
+
+    [Fact]
+    public async Task GetSubjectOverviewAsync_Authenticated_ShouldReturnOrderedCorrelativesWithUserStatus()
+    {
+        var userId = Guid.NewGuid();
+        var subject = new Subject(Guid.NewGuid(), "Tópicos de Programación", "03635", 2);
+        var prereqYear1B = new Subject(Guid.NewGuid(), "Programación Estructurada Básica", "03629", 1);
+        var prereqYear1A = new Subject(Guid.NewGuid(), "Matemática Discreta", "03621", 1);
+        var unlocksYear3 = new Subject(Guid.NewGuid(), "Diseño de Software", "03648", 3);
+        var unlocksYear2 = new Subject(Guid.NewGuid(), "Algoritmos y Estructuras de Datos", "03640", 2);
+
+        _subjects.Setup(repo => repo.GetByIdAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(subject);
+        _subjects.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { subject, prereqYear1B, prereqYear1A, unlocksYear3, unlocksYear2 });
+        _resources.Setup(repo => repo.GetApprovedBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Resource>());
+        _exams.Setup(repo => repo.GetBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Exam>());
+        _guides.Setup(repo => repo.GetBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<StudyGuide>());
+        _attempts.Setup(repo => repo.GetByUserAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<ExamAttempt>());
+        _completions.Setup(repo => repo.GetByUserAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<GuideCompletion>());
+
+        _prerequisites.Setup(repo => repo.GetPrerequisitesForSubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new SubjectPrerequisite(Guid.NewGuid(), subject.Id, prereqYear1B.Id),
+                new SubjectPrerequisite(Guid.NewGuid(), subject.Id, prereqYear1A.Id)
+            });
+        _prerequisites.Setup(repo => repo.GetUnlockedBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[]
+            {
+                new SubjectPrerequisite(Guid.NewGuid(), unlocksYear3.Id, subject.Id),
+                new SubjectPrerequisite(Guid.NewGuid(), unlocksYear2.Id, subject.Id)
+            });
+
+        var approvedPrereq = new UserSubject(Guid.NewGuid(), userId, prereqYear1A.Id);
+        approvedPrereq.MarkApproved(9);
+        var inProgressPrereq = new UserSubject(Guid.NewGuid(), userId, prereqYear1B.Id);
+        _userSubjects.Setup(repo => repo.GetByUserAsync(userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { approvedPrereq, inProgressPrereq });
+
+        var result = await CreateSut().GetSubjectOverviewAsync(subject.Id, userId);
+
+        result.Prerequisites.Select(item => item.Code).Should().Equal("03621", "03629");
+        result.Prerequisites[0].IsApproved.Should().BeTrue();
+        result.Prerequisites[0].IsMine.Should().BeFalse();
+        result.Prerequisites[1].IsApproved.Should().BeFalse();
+        result.Prerequisites[1].IsMine.Should().BeTrue();
+        result.Unlocks.Select(item => item.Code).Should().Equal("03640", "03648");
+        result.ElectiveOptions.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetSubjectOverviewAsync_Anonymous_ShouldReturnCorrelativesWithoutUserFlags()
+    {
+        var subject = new Subject(Guid.NewGuid(), "Electiva I", "03672", 5);
+        var prereq = new Subject(Guid.NewGuid(), "Programación Avanzada", "03652", 3);
+
+        _subjects.Setup(repo => repo.GetByIdAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(subject);
+        _subjects.Setup(repo => repo.GetAllAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { subject, prereq });
+        _resources.Setup(repo => repo.GetApprovedBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Resource>());
+        _exams.Setup(repo => repo.GetBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<Exam>());
+        _guides.Setup(repo => repo.GetBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<StudyGuide>());
+        _prerequisites.Setup(repo => repo.GetPrerequisitesForSubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { new SubjectPrerequisite(Guid.NewGuid(), subject.Id, prereq.Id) });
+        _prerequisites.Setup(repo => repo.GetUnlockedBySubjectAsync(subject.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Array.Empty<SubjectPrerequisite>());
+
+        var result = await CreateSut().GetSubjectOverviewAsync(subject.Id, null);
+
+        result.Prerequisites.Should().ContainSingle();
+        result.Prerequisites[0].Code.Should().Be("03652");
+        result.Prerequisites[0].IsApproved.Should().BeFalse();
+        result.Prerequisites[0].IsMine.Should().BeFalse();
+        result.ElectiveOptions.Should().HaveCount(5);
+        result.ElectiveOptions.Select(item => item.Name).Should().Contain("Visión Artificial");
+        _userSubjects.Verify(
+            repo => repo.GetByUserAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
+            Times.Never);
     }
 }

@@ -15,6 +15,8 @@ import {
 import { useAuth } from '../auth/authContext'
 import { Alert } from '../components/Alert'
 import { MarkdownView } from '../components/markdown/MarkdownView'
+import { SubjectCorrelativesCard } from '../components/subjects/SubjectCorrelativesCard'
+import { SubjectVotesCard } from '../components/subjects/SubjectVotesCard'
 import { EmptyState, ListSkeleton, Skeleton } from '../components/ui/Feedback'
 import {
   BoltIcon,
@@ -209,6 +211,10 @@ function SubjectDetail({ subjectId }: { subjectId?: string }) {
           }
         />
       )}
+
+      <SubjectCorrelativesCard subject={subject} isAuthenticated={isAuthenticated} />
+
+      <SubjectVotesCard subjectId={subject.id} isAuthenticated={isAuthenticated} />
 
       {isAuthenticated && <UnitProposalsSection subject={subject} />}
 
